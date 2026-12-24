@@ -2040,7 +2040,7 @@ dependencies = [
 [[package]]
 name = "rtp_mux"
 version = "0.1.0"
-source = "git+https://github.com/Banyc/rtp_mux.git?tag=v0.0.34#fa9898b28ee22238a12eba1c78c8536a006801c2"
+source = "git+https://github.com/Banyc/rtp_mux.git?tag=v0.0.35#e96fe604bfcb68ef4c9bcbd2b87c24519a93e0ac"
 dependencies = [
  "futures",
  "metrics",

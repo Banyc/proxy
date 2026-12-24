@@ -732,7 +732,7 @@ mod tests {
             }
             "rtpmux" => {
                 let server =
-                    build_rtp_mux_proxy_server("127.0.0.1:0", handler, session_spawner, None)
+                    build_rtp_mux_proxy_server("127.0.0.1:0", None, handler, session_spawner, None)
                         .await
                         .unwrap();
                 let addr = server.listener().local_addr();

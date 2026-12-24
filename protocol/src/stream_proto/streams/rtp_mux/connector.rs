@@ -32,6 +32,7 @@ impl RtpMuxConnector {
         reset: ConnectorResetSignal,
         cc_link: Option<rtp::cc::CcSignalHub>,
     ) -> (Self, MuxConnectorDriver) {
+        let bulk_config = config.clone();
         let bind = Arc::new(move |addr: SocketAddr| {
             config
                 .current()
@@ -41,6 +42,15 @@ impl RtpMuxConnector {
                 .unwrap_or_else(|| any_addr(&addr.ip()))
         });
         let mut connector_config = ::rtp_mux::RtpMuxConnectorConfig::standard(bind);
+        connector_config.bulk_addr = Arc::new(move |interactive: SocketAddr| {
+            match bulk_config
+                .current()
+                .rtp_mux_bulk_port_for(interactive.port())
+            {
+                Some(bulk) => Ok(SocketAddr::new(interactive.ip(), bulk)),
+                None => ::rtp_mux::bulk_lane_addr(interactive),
+            }
+        });
         // The process-level per-egress-path congestion-signalling router,
         // shared with every other connector and server in this process. The
         // `server` always passes `Some`, so this is on for every mux session.

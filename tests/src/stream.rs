@@ -220,6 +220,7 @@ mod tests {
             ConcreteStreamType::RtpMux => {
                 let server = build_rtp_mux_proxy_server(
                     addr.as_ref(),
+                    None,
                     MuxProxyHandler {
                         stream: proxy,
                         udp: None,

@@ -13,7 +13,7 @@ use common::{
     session::SessionSpawner,
 };
 use serde::Deserialize;
-use std::sync::Arc;
+use std::{io, sync::Arc};
 use thiserror::Error;
 use tokio::net::ToSocketAddrs;
 mod connector;
@@ -28,6 +28,10 @@ pub use server::{RtpMuxServer, ServeError};
 #[serde(deny_unknown_fields)]
 pub struct RtpMuxProxyServerConfig {
     pub listen_addr: Arc<str>,
+    /// The bulk lane's listen address. When absent it is the interactive
+    /// address's port plus one (rtp_mux's adjacent-pair derivation).
+    #[serde(default)]
+    pub bulk_listen_addr: Option<Arc<str>>,
     #[serde(flatten)]
     pub inner: StreamProxyConnHandlerConfig,
 }
@@ -41,6 +45,7 @@ impl RtpMuxProxyServerConfig {
         let inner = self.inner.into_builder(runtime.stream, listen_addr);
         RtpMuxProxyServerBuilder {
             listen_addr: self.listen_addr,
+            bulk_listen_addr: self.bulk_listen_addr,
             inner,
             udp_context: runtime.udp,
             cc_link,
@@ -50,6 +55,7 @@ impl RtpMuxProxyServerConfig {
 #[derive(Debug, Clone)]
 pub struct RtpMuxProxyServerBuilder {
     pub listen_addr: Arc<str>,
+    pub bulk_listen_addr: Option<Arc<str>>,
     pub inner: StreamProxyConnHandlerBuilder,
     pub udp_context: UdpRuntime,
     /// The process-level per-egress-path congestion-signalling router, shared
@@ -62,12 +68,19 @@ impl loading::Build for RtpMuxProxyServerBuilder {
     type Err = RtpMuxProxyServerBuildError;
     async fn build_server(self) -> Result<Self::Server, Self::Err> {
         let listen_addr = self.listen_addr.clone();
+        let bulk_listen_addr = self.bulk_listen_addr.clone();
         let session_spawner = self.inner.stream_context.session_spawner.clone();
         let cc_link = self.cc_link.clone();
         let handler = self.build_conn_handler()?;
-        build_rtp_mux_proxy_server(listen_addr.as_ref(), handler, session_spawner, cc_link)
-            .await
-            .map_err(Into::into)
+        build_rtp_mux_proxy_server(
+            listen_addr.as_ref(),
+            bulk_listen_addr.as_deref(),
+            handler,
+            session_spawner,
+            cc_link,
+        )
+        .await
+        .map_err(Into::into)
     }
     fn build_conn_handler(self) -> Result<Self::ConnHandler, Self::Err> {
         let stream = self
@@ -99,10 +112,26 @@ pub enum RtpMuxProxyServerBuildError {
 }
 pub async fn build_rtp_mux_proxy_server(
     listen_addr: impl ToSocketAddrs + Clone + std::fmt::Debug,
+    bulk_listen_addr: Option<&str>,
     handler: MuxProxyHandler,
     session_spawner: SessionSpawner,
     cc_link: Option<rtp::cc::CcSignalHub>,
 ) -> Result<RtpMuxServer<MuxProxyHandler>, ListenerBindError> {
+    let bulk_listen_addr = match bulk_listen_addr {
+        Some(addr) => Some(
+            tokio::net::lookup_host(addr)
+                .await
+                .map_err(ListenerBindError)?
+                .next()
+                .ok_or_else(|| {
+                    ListenerBindError(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("bulk listen address {addr:?} resolved to no socket address"),
+                    ))
+                })?,
+        ),
+        None => None,
+    };
     let server = ::rtp_mux::RtpMuxServer::bind(
         listen_addr,
         ::rtp_mux::RtpMuxServerConfig {
@@ -110,6 +139,7 @@ pub async fn build_rtp_mux_proxy_server(
                 *handler.stream.header_crypto().key(),
             )),
             cc_link,
+            bulk_listen_addr,
         },
     )
     .await

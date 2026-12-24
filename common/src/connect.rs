@@ -1,18 +1,43 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use crate::{addr::DualStackBind, config::Merge, notify::Notify};
+
+/// One rtp_mux bulk-port override: an interactive destination port mapped to
+/// the port its bulk lane dials.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RtpMuxBulkPort {
+    pub interactive: u16,
+    pub bulk: u16,
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectorConfig {
     pub bind: DualStackBind,
+    /// rtp_mux bulk-lane port overrides, keyed by the interactive destination
+    /// port. A destination whose interactive port is absent dials the
+    /// adjacent port (`interactive + 1`), as rtp_mux derives it.
+    #[serde(default)]
+    pub rtp_mux_bulk_port: Vec<RtpMuxBulkPort>,
 }
 impl Default for ConnectorConfig {
     fn default() -> Self {
         Self {
             bind: DualStackBind { v4: None, v6: None },
+            rtp_mux_bulk_port: Vec::new(),
         }
+    }
+}
+impl ConnectorConfig {
+    /// The bulk destination port for an rtp_mux interactive destination port.
+    pub fn rtp_mux_bulk_port_for(&self, interactive: u16) -> Option<u16> {
+        self.rtp_mux_bulk_port
+            .iter()
+            .find(|m| m.interactive == interactive)
+            .map(|m| m.bulk)
     }
 }
 impl Merge for ConnectorConfig {
@@ -25,6 +50,30 @@ impl Merge for ConnectorConfig {
             .map_err(|()| String::from("repeated bind.v4"))?;
         self.bind.v6 = option_merge(self.bind.v6, other.bind.v6)
             .map_err(|()| String::from("repeated bind.v6"))?;
+        let mut ports: HashMap<u16, u16> = self
+            .rtp_mux_bulk_port
+            .iter()
+            .map(|m| (m.interactive, m.bulk))
+            .collect();
+        for m in other.rtp_mux_bulk_port {
+            match ports.get(&m.interactive) {
+                Some(existing) if *existing != m.bulk => {
+                    return Err(format!(
+                        "repeated rtp_mux_bulk_port for interactive port {}",
+                        m.interactive
+                    ));
+                }
+                Some(_) => {}
+                None => {
+                    ports.insert(m.interactive, m.bulk);
+                }
+            }
+        }
+        self.rtp_mux_bulk_port = ports
+            .into_iter()
+            .map(|(interactive, bulk)| RtpMuxBulkPort { interactive, bulk })
+            .collect();
+        self.rtp_mux_bulk_port.sort_by_key(|m| m.interactive);
         Ok(self)
     }
 }
@@ -99,6 +148,7 @@ mod tests {
                 v4: Some("192.0.2.1".parse().unwrap()),
                 v6: None,
             },
+            ..Default::default()
         };
         updater.replace(replaced);
         assert_eq!(
@@ -123,12 +173,14 @@ mod tests {
                 v4: Some("192.0.2.1".parse().unwrap()),
                 v6: None,
             },
+            ..Default::default()
         };
         let later = ConnectorConfig {
             bind: DualStackBind {
                 v4: None,
                 v6: Some("2001:db8::1".parse().unwrap()),
             },
+            ..Default::default()
         };
         let merged = earlier.merge(later).unwrap();
         assert_eq!(
@@ -143,6 +195,7 @@ mod tests {
         );
         let neither = ConnectorConfig {
             bind: DualStackBind { v4: None, v6: None },
+            ..Default::default()
         };
         let merged = neither.merge(ConnectorConfig::default()).unwrap();
         assert_eq!((merged.bind.v4, merged.bind.v6), (None, None));
@@ -159,6 +212,7 @@ mod tests {
                 v4: Some(v4.parse().unwrap()),
                 v6: Some(v6.parse().unwrap()),
             },
+            ..Default::default()
         };
         let err = both("192.0.2.1", "2001:db8::1")
             .merge(both("198.51.100.1", "2001:db8::2"))
@@ -170,6 +224,7 @@ mod tests {
                 v4: None,
                 v6: Some(v6.parse().unwrap()),
             },
+            ..Default::default()
         };
         let err = v6_only("2001:db8::1")
             .merge(v6_only("2001:db8::2"))
@@ -178,6 +233,20 @@ mod tests {
             err, "repeated bind.v6",
             "an IPv6-only clash names the v6 bind"
         );
+    }
+
+    #[test]
+    fn rtp_mux_bulk_ports_merge_by_interactive_port_and_conflicts_are_named() {
+        let map = |interactive, bulk| ConnectorConfig {
+            rtp_mux_bulk_port: vec![RtpMuxBulkPort { interactive, bulk }],
+            ..Default::default()
+        };
+        let merged = map(4500, 123).merge(map(123, 4500)).unwrap();
+        assert_eq!(merged.rtp_mux_bulk_port_for(4500), Some(123));
+        assert_eq!(merged.rtp_mux_bulk_port_for(123), Some(4500));
+        assert_eq!(merged.rtp_mux_bulk_port_for(64328), None);
+        let err = map(4500, 123).merge(map(4500, 4501)).unwrap_err();
+        assert!(err.contains("4500"), "the clashing port is named: {err}");
     }
 }
 
