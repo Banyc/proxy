@@ -3,7 +3,7 @@ use common::{
     addr::any_addr,
     connect::{ConnectorConfigReader, ConnectorResetSignal},
     proxy_runtime::connect::{
-        stream::StreamConnect,
+        stream::{StreamConnect, StreamObfuscation},
         udp::{UdpConnection, UdpMuxDialer},
     },
     stream_runtime::{HasIoAddr, IoConnection, OwnedIoStream},
@@ -83,14 +83,15 @@ impl StreamConnect for RtpMuxConnector {
     async fn connect(
         &self,
         addr: SocketAddr,
-        obfuscation_key: Option<[u8; 32]>,
+        obfuscation: StreamObfuscation,
     ) -> io::Result<Box<dyn IoConnection>> {
         let mut stream = self
             .inner
-            .connect_stream_with_lane_and_key(
+            .connect_stream_with_lane_and_obfuscation(
                 addr,
                 LaneClass::Interactive,
-                obfuscation_key.map(::rtp_mux::ObfuscationKey::from_bytes),
+                obfuscation.key.map(::rtp_mux::ObfuscationKey::from_bytes),
+                Some(obfuscation.zero_nonce_prefix),
             )
             .await?;
         write_flow_kind(&mut stream, MuxFlowKind::Stream).await?;
@@ -117,14 +118,15 @@ impl UdpMuxDialer for RtpMuxConnector {
     async fn dial_udp(
         &self,
         addr: SocketAddr,
-        obfuscation_key: Option<[u8; 32]>,
+        obfuscation: StreamObfuscation,
     ) -> io::Result<UdpConnection> {
         let mut stream = self
             .inner
-            .connect_stream_with_lane_and_key(
+            .connect_stream_with_lane_and_obfuscation(
                 addr,
                 LaneClass::Interactive,
-                obfuscation_key.map(::rtp_mux::ObfuscationKey::from_bytes),
+                obfuscation.key.map(::rtp_mux::ObfuscationKey::from_bytes),
+                Some(obfuscation.zero_nonce_prefix),
             )
             .await?;
         write_flow_kind(&mut stream, MuxFlowKind::Udp).await?;

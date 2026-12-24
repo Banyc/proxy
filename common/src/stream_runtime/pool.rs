@@ -9,7 +9,9 @@ use crate::{
     config::{Merge, SharableConfig},
     header::preamble::send_keep_alive,
     proxy_runtime::{
-        addr::RouteAddr, connect::stream::StreamConnectorTable, context::StreamRuntime,
+        addr::RouteAddr,
+        connect::stream::{StreamConnectorTable, StreamObfuscation},
+        context::StreamRuntime,
     },
     route::{HopConfig, HopConfigBuildError, Registries},
 };
@@ -146,7 +148,7 @@ impl tokio_conn_pool::Connect for PoolConnector {
                 .timed_connect_any(
                     &self.conn.address.protocol,
                     sock_addrs,
-                    Some(*self.conn.header_crypto.key()),
+                    self.conn.stream_obfuscation(),
                     HEARTBEAT_INTERVAL,
                 )
                 .await
@@ -189,7 +191,7 @@ impl tokio_conn_pool::Heartbeat for PoolHeartbeat {
 
 pub async fn connect_with_pool(
     addr: &RouteAddr,
-    obfuscation_key: Option<[u8; 32]>,
+    obfuscation: StreamObfuscation,
     stream_context: &StreamRuntime,
     allow_loopback: bool,
     timeout: Duration,
@@ -244,7 +246,7 @@ pub async fn connect_with_pool(
         .timed_connect_any(
             &addr.protocol,
             sock_addrs.iter().copied(),
-            obfuscation_key,
+            obfuscation,
             timeout,
         )
         .await
@@ -387,6 +389,7 @@ mod tests {
                 [7; tokio_chacha20::KEY_BYTES].into(),
             ),
             payload_crypto: None,
+            zero_nonce_prefix: false,
         }
     }
 
@@ -535,7 +538,7 @@ mod tests {
         };
         let refused = connect_with_pool(
             &route("127.0.0.1:1"),
-            None,
+            StreamObfuscation::default(),
             &runtime,
             false,
             Duration::from_secs(1),
@@ -552,7 +555,7 @@ mod tests {
         // `tcp` is installed, so this is an offline failure, not a dial.
         let allowed = connect_with_pool(
             &route("127.0.0.1:1"),
-            None,
+            StreamObfuscation::default(),
             &runtime,
             true,
             Duration::from_secs(1),
@@ -569,7 +572,7 @@ mod tests {
         // because the stream type is unregistered.
         let public = connect_with_pool(
             &route("192.0.2.1:1"),
-            None,
+            StreamObfuscation::default(),
             &runtime,
             false,
             Duration::from_secs(1),

@@ -435,6 +435,7 @@ mod tests {
             address: addr.parse().unwrap(),
             header_crypto: tokio_chacha20::config::Config::new([key; 32].into()),
             payload_crypto: None,
+            zero_nonce_prefix: false,
         };
         Arc::from([hop("tcp://10.0.0.1:9000", 1), hop("tcp://10.0.0.2:9001", 2)])
     }

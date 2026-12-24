@@ -97,6 +97,7 @@ mod tests {
             address: common::proxy_runtime::addr::RouteAddr::udp(proxy_addr.into()),
             header_crypto: crypto,
             payload_crypto,
+            zero_nonce_prefix: false,
         }
     }
 
@@ -731,10 +732,16 @@ mod tests {
                 addr
             }
             "rtpmux" => {
-                let server =
-                    build_rtp_mux_proxy_server("127.0.0.1:0", None, handler, session_spawner, None)
-                        .await
-                        .unwrap();
+                let server = build_rtp_mux_proxy_server(
+                    "127.0.0.1:0",
+                    None,
+                    false,
+                    handler,
+                    session_spawner,
+                    None,
+                )
+                .await
+                .unwrap();
                 let addr = server.listener().local_addr();
                 scope.spawn_required(async move {
                     let _set_conn_handler_tx = set_conn_handler_tx;
@@ -752,6 +759,7 @@ mod tests {
             },
             header_crypto: crypto,
             payload_crypto,
+            zero_nonce_prefix: false,
         }
     }
 

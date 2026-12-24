@@ -3,6 +3,7 @@ use std::{fmt, net::SocketAddr, sync::Arc};
 use crate::{
     addr::ParseInternetAddrError,
     loading,
+    proxy_runtime::connect::stream::StreamObfuscation,
     proxy_runtime::{
         addr::RouteAddr,
         conn::stream::ConnAndAddr,
@@ -278,7 +279,7 @@ impl StreamProxyAcceptor {
         };
         let (upstream, sock_addr) = connect_with_pool(
             &addr,
-            Some(*self.crypto.key()),
+            StreamObfuscation::new(Some(*self.crypto.key()), false),
             &self.stream_context,
             self.allow_loopback,
             crate::STREAM_IO_TIMEOUT,

@@ -426,6 +426,7 @@ async fn spawn_guarded_tcp_proxy(tasks: &mut Tasks) -> HopConfig {
         },
         header_crypto: crypto,
         payload_crypto: None,
+        zero_nonce_prefix: false,
     }
 }
 

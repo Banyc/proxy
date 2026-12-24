@@ -396,6 +396,7 @@ async fn verify_reverse_proxy_hop_with_payload(transport: ReverseTunnelTransport
         address: reverse_addr,
         header_crypto: header_crypto.clone(),
         payload_crypto: Some(payload_crypto.clone()),
+        zero_nonce_prefix: false,
     }];
     let destination: RouteAddr = format!("tcp://{origin_addr}").parse().unwrap();
     scope
@@ -528,6 +529,7 @@ async fn verify_reverse_udp_proxy_hop(
             address: RouteAddr::udp(server_addr.into()),
             header_crypto: first_header_crypto,
             payload_crypto: Some(first_payload_crypto),
+            zero_nonce_prefix: false,
         });
     }
     chain.push(HopConfig {
@@ -536,6 +538,7 @@ async fn verify_reverse_udp_proxy_hop(
         address: reverse_addr,
         header_crypto,
         payload_crypto: Some(payload_crypto),
+        zero_nonce_prefix: false,
     });
     let chain: Arc<RouteChain> = chain.into();
     scope
@@ -620,6 +623,7 @@ async fn rtp_reverse_tunnel_probe_closes_the_flow_promptly() {
         address: "revtunrtp://private-udp".parse().unwrap(),
         header_crypto: crypto,
         payload_crypto: None,
+        zero_nonce_prefix: false,
     }]);
     scope
         .run(async {
@@ -719,6 +723,7 @@ async fn verify_reverse_proxy_hop(transport: ReverseTunnelTransport) {
         address: reverse_addr,
         header_crypto: crypto,
         payload_crypto: None,
+        zero_nonce_prefix: false,
     }];
     let destination: RouteAddr = format!("tcp://{origin_addr}").parse().unwrap();
     scope

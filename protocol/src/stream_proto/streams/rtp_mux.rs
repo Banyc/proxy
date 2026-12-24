@@ -32,6 +32,11 @@ pub struct RtpMuxProxyServerConfig {
     /// address's port plus one (rtp_mux's adjacent-pair derivation).
     #[serde(default)]
     pub bulk_listen_addr: Option<Arc<str>>,
+    /// Opt into the eight-zero-byte obfuscation nonce prefix for this
+    /// listener's writers (probes included). Default false keeps full random
+    /// 24-byte nonces.
+    #[serde(default)]
+    pub zero_nonce_prefix: bool,
     #[serde(flatten)]
     pub inner: StreamProxyConnHandlerConfig,
 }
@@ -46,6 +51,7 @@ impl RtpMuxProxyServerConfig {
         RtpMuxProxyServerBuilder {
             listen_addr: self.listen_addr,
             bulk_listen_addr: self.bulk_listen_addr,
+            zero_nonce_prefix: self.zero_nonce_prefix,
             inner,
             udp_context: runtime.udp,
             cc_link,
@@ -56,6 +62,7 @@ impl RtpMuxProxyServerConfig {
 pub struct RtpMuxProxyServerBuilder {
     pub listen_addr: Arc<str>,
     pub bulk_listen_addr: Option<Arc<str>>,
+    pub zero_nonce_prefix: bool,
     pub inner: StreamProxyConnHandlerBuilder,
     pub udp_context: UdpRuntime,
     /// The process-level per-egress-path congestion-signalling router, shared
@@ -69,12 +76,14 @@ impl loading::Build for RtpMuxProxyServerBuilder {
     async fn build_server(self) -> Result<Self::Server, Self::Err> {
         let listen_addr = self.listen_addr.clone();
         let bulk_listen_addr = self.bulk_listen_addr.clone();
+        let zero_nonce_prefix = self.zero_nonce_prefix;
         let session_spawner = self.inner.stream_context.session_spawner.clone();
         let cc_link = self.cc_link.clone();
         let handler = self.build_conn_handler()?;
         build_rtp_mux_proxy_server(
             listen_addr.as_ref(),
             bulk_listen_addr.as_deref(),
+            zero_nonce_prefix,
             handler,
             session_spawner,
             cc_link,
@@ -113,6 +122,7 @@ pub enum RtpMuxProxyServerBuildError {
 pub async fn build_rtp_mux_proxy_server(
     listen_addr: impl ToSocketAddrs + Clone + std::fmt::Debug,
     bulk_listen_addr: Option<&str>,
+    zero_nonce_prefix: bool,
     handler: MuxProxyHandler,
     session_spawner: SessionSpawner,
     cc_link: Option<rtp::cc::CcSignalHub>,
@@ -138,6 +148,7 @@ pub async fn build_rtp_mux_proxy_server(
             obfuscation_key: Some(::rtp_mux::ObfuscationKey::from_bytes(
                 *handler.stream.header_crypto().key(),
             )),
+            zero_nonce_prefix,
             cc_link,
             bulk_listen_addr,
         },
@@ -156,5 +167,19 @@ mod tests {
         let error = serde_json::from_str::<RtpMuxProxyServerConfig>(r#"{ "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8", "payload_key": null, "fec": true }"#)
             .unwrap_err();
         assert!(error.to_string().contains("fec"), "{error}");
+    }
+
+    #[test]
+    fn server_config_accepts_opt_in_zero_nonce_prefix() {
+        let default = serde_json::from_str::<RtpMuxProxyServerConfig>(
+            r#"{ "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8" }"#,
+        )
+        .unwrap();
+        assert!(!default.zero_nonce_prefix);
+        let opted = serde_json::from_str::<RtpMuxProxyServerConfig>(
+            r#"{ "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8", "zero_nonce_prefix": true }"#,
+        )
+        .unwrap();
+        assert!(opted.zero_nonce_prefix);
     }
 }

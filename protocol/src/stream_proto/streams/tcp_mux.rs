@@ -269,7 +269,7 @@ impl UdpMuxDialer for TcpMuxConnector {
     async fn dial_udp(
         &self,
         addr: SocketAddr,
-        _obfuscation_key: Option<[u8; 32]>,
+        _obfuscation: common::proxy_runtime::connect::stream::StreamObfuscation,
     ) -> io::Result<UdpConnection> {
         let ((reader, mut writer), addr) = self.connect_request_tx.send(addr).await?;
         counter!("stream.tcp_mux.mux.connects").increment(1);
@@ -287,7 +287,7 @@ impl StreamConnect for TcpMuxConnector {
     async fn connect(
         &self,
         addr: SocketAddr,
-        _obfuscation_key: Option<[u8; 32]>,
+        _obfuscation: common::proxy_runtime::connect::stream::StreamObfuscation,
     ) -> io::Result<Box<dyn IoConnection>> {
         let ((reader, mut writer), addr) = self.connect_request_tx.send(addr).await?;
         counter!("stream.tcp_mux.mux.connects").increment(1);

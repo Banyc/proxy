@@ -380,7 +380,7 @@ async fn connect_concrete(
         .timed_connect_any(
             &addr.protocol,
             sock_addrs.iter().copied(),
-            None,
+            common::proxy_runtime::connect::stream::StreamObfuscation::default(),
             common::STREAM_IO_TIMEOUT,
         )
         .await

@@ -146,7 +146,7 @@ impl StreamConnect for KcpConnector {
     async fn connect(
         &self,
         addr: SocketAddr,
-        _obfuscation_key: Option<[u8; 32]>,
+        _obfuscation: common::proxy_runtime::connect::stream::StreamObfuscation,
     ) -> io::Result<Box<dyn IoConnection>> {
         let bind = self
             .config
@@ -315,7 +315,13 @@ mod tests {
             })
             .0,
         );
-        let stream = connector.connect(listen_addr, None).await.unwrap();
+        let stream = connector
+            .connect(
+                listen_addr,
+                common::proxy_runtime::connect::stream::StreamObfuscation::default(),
+            )
+            .await
+            .unwrap();
         let local_addr = stream.local_addr().unwrap();
         assert_ne!(local_addr.port(), 0, "{local_addr}");
         drop(accept_tasks);
@@ -351,7 +357,13 @@ mod tests {
             .0,
         );
         // Dial the exact address the listener reported (unspecified).
-        let mut stream = connector.connect(listen_addr, None).await.unwrap();
+        let mut stream = connector
+            .connect(
+                listen_addr,
+                common::proxy_runtime::connect::stream::StreamObfuscation::default(),
+            )
+            .await
+            .unwrap();
         stream.write_all(b"ping").await.unwrap();
         stream.flush().await.unwrap();
         let mut buf = [0u8; 4];

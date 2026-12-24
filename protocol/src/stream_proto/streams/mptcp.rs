@@ -131,7 +131,7 @@ impl StreamConnect for MptcpConnector {
     async fn connect(
         &self,
         addr: SocketAddr,
-        _obfuscation_key: Option<[u8; 32]>,
+        _obfuscation: common::proxy_runtime::connect::stream::StreamObfuscation,
     ) -> io::Result<Box<dyn IoConnection>> {
         let addrs = std::iter::repeat_n((), STREAMS).map(|()| addr);
         let stream = MptcpStream::connect(addrs).await?;

@@ -221,6 +221,7 @@ mod tests {
                 let server = build_rtp_mux_proxy_server(
                     addr.as_ref(),
                     None,
+                    false,
                     MuxProxyHandler {
                         stream: proxy,
                         udp: None,
@@ -248,6 +249,7 @@ mod tests {
             },
             header_crypto: crypto,
             payload_crypto,
+            zero_nonce_prefix: false,
         }
     }
 
@@ -1291,7 +1293,7 @@ mod tests {
         let dial = || async {
             connect_with_pool(
                 &proxy_route,
-                None,
+                common::proxy_runtime::connect::stream::StreamObfuscation::default(),
                 &stream_context,
                 true,
                 Duration::from_secs(10),
@@ -1420,7 +1422,7 @@ mod tests {
         let dial = || async {
             connect_with_pool(
                 &proxy_route,
-                None,
+                common::proxy_runtime::connect::stream::StreamObfuscation::default(),
                 &stream_context,
                 true,
                 Duration::from_secs(10),

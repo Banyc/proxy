@@ -447,6 +447,7 @@ mod tests {
                     [7; tokio_chacha20::KEY_BYTES].into(),
                 ),
                 payload_crypto: None,
+                zero_nonce_prefix: false,
             },
         )]);
         let matcher = Arc::new(HashMap::new());

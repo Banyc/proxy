@@ -4,7 +4,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::proxy_runtime::addr::RouteAddrStr;
+use crate::{proxy_runtime::addr::RouteAddrStr, proxy_runtime::connect::stream::StreamObfuscation};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HopConfig {
@@ -14,6 +14,15 @@ pub struct HopConfig {
     pub address: crate::proxy_runtime::addr::RouteAddr,
     pub header_crypto: tokio_chacha20::config::Config,
     pub payload_crypto: Option<tokio_chacha20::config::Config>,
+    /// Per-hop opt-in for the rtp/rtpmux obfuscation nonce's eight-zero-byte
+    /// prefix. Default false: full 24-byte random nonce.
+    pub zero_nonce_prefix: bool,
+}
+impl HopConfig {
+    /// The datagram-obfuscation policy for dialling this hop's protocol.
+    pub fn stream_obfuscation(&self) -> StreamObfuscation {
+        StreamObfuscation::new(Some(*self.header_crypto.key()), self.zero_nonce_prefix)
+    }
 }
 impl fmt::Display for HopConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -36,12 +45,15 @@ impl<'de> Deserialize<'de> for HopConfig {
             address: RouteAddrStr,
             header_key: String,
             payload_key: Option<String>,
+            #[serde(default)]
+            zero_nonce_prefix: bool,
         }
         let HopConfigSeed {
             name,
             address,
             header_key,
             payload_key,
+            zero_nonce_prefix,
         } = HopConfigSeed::deserialize(deserializer)?;
         let header_crypto = tokio_chacha20::config::ConfigBuilder(header_key)
             .build()
@@ -59,6 +71,7 @@ impl<'de> Deserialize<'de> for HopConfig {
             address: address.0,
             header_crypto,
             payload_crypto,
+            zero_nonce_prefix,
         })
     }
 }
@@ -95,6 +108,21 @@ mod tests {
         assert!(e.contains("PayloadCrypto"), "{e}");
         assert!(!e.contains("HeaderCrypto"), "{e}");
     }
+    #[test]
+    fn zero_nonce_prefix_defaults_false_and_parses_when_opted_in() {
+        let default = conn(r#"{"address": "tcp://127.0.0.1:1", "header_key": "aGVsbG8"}"#);
+        assert!(!default.zero_nonce_prefix);
+        let opted = conn(
+            r#"{"address": "rtpmux://127.0.0.1:1", "header_key": "aGVsbG8", "zero_nonce_prefix": true}"#,
+        );
+        assert!(opted.zero_nonce_prefix);
+        assert!(opted.stream_obfuscation().zero_nonce_prefix);
+        assert_eq!(
+            opted.stream_obfuscation().key,
+            Some(*opted.header_crypto.key())
+        );
+    }
+
     #[test]
     fn a_conn_definition_name_is_optional() {
         let named =

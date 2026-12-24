@@ -388,7 +388,12 @@ impl Socks5ServerTcpAccessConnHandler {
                 let (upstream, sock_addr) = match self
                     .stream_context
                     .connector_table
-                    .timed_connect_any(TCP_STREAM_TYPE, sock_addrs, None, UDP_FLOW_TIMEOUT)
+                    .timed_connect_any(
+                        TCP_STREAM_TYPE,
+                        sock_addrs,
+                        common::proxy_runtime::connect::stream::StreamObfuscation::default(),
+                        UDP_FLOW_TIMEOUT,
+                    )
                     .await
                 {
                     Ok(upstream) => upstream,

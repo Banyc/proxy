@@ -9,6 +9,7 @@ use crate::{
     loading,
     proxy_runtime::{
         conn::udp::{DownstreamAddr, Flow, FlowKey, UdpFlowId, UpstreamAddr},
+        connect::stream::StreamObfuscation,
         context::UdpRuntime,
         relay::udp::{CopyBidirectional, DownstreamParts, UdpRecv, UdpSend, UpstreamParts},
         route_header::udp::{UdpRequestRoute, decode_request_route, echo},
@@ -125,7 +126,7 @@ impl UdpProxyConnHandler {
             .connector
             .connect_route(
                 upstream_route,
-                Some(*self.header_crypto.key()),
+                StreamObfuscation::new(Some(*self.header_crypto.key()), false),
                 crate::STREAM_IO_TIMEOUT,
             )
             .await

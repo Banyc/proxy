@@ -143,7 +143,7 @@ impl StreamConnect for RtpConnector {
     async fn connect(
         &self,
         addr: SocketAddr,
-        obfuscation_key: Option<[u8; 32]>,
+        obfuscation: common::proxy_runtime::connect::stream::StreamObfuscation,
     ) -> io::Result<Box<dyn IoConnection>> {
         let bind = self
             .config
@@ -158,7 +158,8 @@ impl StreamConnect for RtpConnector {
             rtp::udp::ConnectConfig {
                 handshake: false,
                 fec: self.fec,
-                obfuscation_key,
+                obfuscation_key: obfuscation.key,
+                obfuscation_zero_nonce_prefix: obfuscation.zero_nonce_prefix,
                 ..rtp::udp::ConnectConfig::default()
             },
         )

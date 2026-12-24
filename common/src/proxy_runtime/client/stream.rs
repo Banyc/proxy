@@ -4,6 +4,7 @@ use crate::{
         preamble::{self, PreambleError},
         route::{RouteError, RouteResponse},
     },
+    proxy_runtime::connect::stream::StreamObfuscation,
     proxy_runtime::{
         addr::RouteAddr, conn::stream::ConnAndAddr, context::StreamRuntime,
         relay::same_key_nonce_ciphertext,
@@ -106,7 +107,7 @@ pub async fn establish(
     if proxies.is_empty() {
         let (stream, sock_addr) = connect_with_pool(
             &destination,
-            None,
+            StreamObfuscation::default(),
             stream_context,
             true,
             crate::STREAM_IO_TIMEOUT,
@@ -125,10 +126,9 @@ pub async fn establish(
     }
     let (mut stream, addr, sock_addr) = {
         let proxy_addr = &proxies[0].address;
-        let proxy_key = Some(*proxies[0].header_crypto.key());
         let (stream, sock_addr) = connect_with_pool(
             proxy_addr,
-            proxy_key,
+            proxies[0].stream_obfuscation(),
             stream_context,
             true,
             crate::STREAM_IO_TIMEOUT,
@@ -302,10 +302,9 @@ pub async fn probe_rtt(
     }
     let (mut stream, _addr, _sock_addr) = {
         let proxy_addr = &proxies[0].address;
-        let proxy_key = Some(*proxies[0].header_crypto.key());
         let (stream, sock_addr) = connect_with_pool(
             proxy_addr,
-            proxy_key,
+            proxies[0].stream_obfuscation(),
             stream_context,
             true,
             crate::STREAM_IO_TIMEOUT,
@@ -472,7 +471,7 @@ mod tests {
         async fn connect(
             &self,
             addr: SocketAddr,
-            _obfuscation_key: Option<[u8; 32]>,
+            _obfuscation: StreamObfuscation,
         ) -> io::Result<Box<dyn IoConnection>> {
             match self.outcome {
                 MockOutcome::Refused => Err(io::Error::from(io::ErrorKind::ConnectionRefused)),
@@ -548,6 +547,7 @@ mod tests {
             address: RouteAddr::from_str(address).unwrap(),
             header_crypto: tokio_chacha20::config::Config::new([0x11; 32].into()),
             payload_crypto: None,
+            zero_nonce_prefix: false,
         }
     }
 
