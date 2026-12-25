@@ -156,7 +156,7 @@ pub async fn establish(
                 source: e,
                 upstream_addr: addr.clone(),
             })?;
-        if let Some(payload_crypto) = &proxy.payload_crypto {
+        if let Some(payload_crypto) = proxy.payload_crypto() {
             stream = PayloadCryptoConn::wrap(stream, payload_crypto);
         }
     }
@@ -319,7 +319,7 @@ pub async fn probe_rtt(
         timed_write_header_async(&mut stream, header, *crypto.key(), crate::STREAM_IO_TIMEOUT)
             .await?;
         if index + 1 < proxies.len()
-            && let Some(payload_crypto) = &proxy.payload_crypto
+            && let Some(payload_crypto) = proxy.payload_crypto()
         {
             stream = PayloadCryptoConn::wrap(stream, payload_crypto);
         }
@@ -525,7 +525,7 @@ mod tests {
             session_table: None,
             pool: Swap::new(StreamConnPool::empty()),
             connector_table: Arc::new(StreamConnectorTable::new(
-                connector_config_cell(ConnectorConfig::default()).0,
+                connector_config_cell(ConnectorConfig::default()).0.bind,
                 connectors,
             )),
             replay_validator: Arc::new(ReplayValidator::new(
@@ -542,13 +542,13 @@ mod tests {
     }
 
     fn hop(address: &str) -> HopConfig {
-        HopConfig {
-            name: None,
-            address: RouteAddr::from_str(address).unwrap(),
-            header_crypto: tokio_chacha20::config::Config::new([0x11; 32].into()),
-            payload_crypto: None,
-            zero_nonce_prefix: false,
-        }
+        HopConfig::new(
+            None,
+            RouteAddr::from_str(address).unwrap(),
+            tokio_chacha20::config::Config::new([0x11; 32].into()),
+            None,
+        )
+        .unwrap()
     }
 
     fn destination(addr: &str) -> RouteAddr {

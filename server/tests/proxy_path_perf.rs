@@ -525,7 +525,7 @@ fn chain_config_text(
     };
     format!(
         r#"{pool}[stream.upstream]
-"hop" = {{ address = "rtpmux://{hop_addr}", header_key = "{HEADER_KEY}" }}
+"hop" = {{ address = "rtpmux://{hop_addr}", rtp_mux = {{ header_key = "{HEADER_KEY}" }} }}
 
 [access_server.stream.conn_selector]
 "default" = {{ chains = [ {{ weight = 1, chain = ["hop"] }} ], probe_rtt = false, active_chains = 1 }}
@@ -537,8 +537,8 @@ conn_selector = "default"
 
 [[proxy_server.rtp_mux_server]]
 listen_addr = "127.0.0.1:{proxy_port}"
-header_key = "{HEADER_KEY}"
 allow_loopback = true
+rtp_mux = {{ header_key = "{HEADER_KEY}" }}
 "#,
         proxy_port = proxy_addr.port(),
     )
@@ -885,14 +885,14 @@ fn write_proto_config(dir: &Path, proxy_addr: SocketAddr, probe_port: u16) -> Pa
     let config = format!(
         r#"[[proxy_server.rtp_mux_server]]
 listen_addr = "127.0.0.1:{proxy_port}"
-header_key = "{HEADER_KEY}"
 allow_loopback = true
+rtp_mux = {{ header_key = "{HEADER_KEY}" }}
 
 # Process-readiness probe only; see `ProtoServerHandle`.
 [[proxy_server.tcp_server]]
 listen_addr = "127.0.0.1:{probe_port}"
-header_key = "{HEADER_KEY}"
 allow_loopback = true
+tcp = {{ header_key = "{HEADER_KEY}" }}
 "#,
         proxy_port = proxy_addr.port(),
     );

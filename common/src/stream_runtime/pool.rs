@@ -171,13 +171,7 @@ struct PoolHeartbeat {
 impl tokio_conn_pool::Heartbeat for PoolHeartbeat {
     type Connection = Box<dyn IoConnection>;
     async fn heartbeat(&self, mut conn: Self::Connection) -> Option<Self::Connection> {
-        match send_keep_alive(
-            &mut conn,
-            HEARTBEAT_INTERVAL,
-            &self.conn.header_crypto.clone(),
-        )
-        .await
-        {
+        match send_keep_alive(&mut conn, HEARTBEAT_INTERVAL, self.conn.header_crypto()).await {
             Ok(()) => Some(conn),
             Err(_) => {
                 // The cell is dropped without a pull, so the ready count has to
@@ -382,15 +376,13 @@ mod tests {
     }
 
     fn conn_config(addr: &str, protocol: &str) -> HopConfig {
-        HopConfig {
-            name: None,
-            address: stream_addr(addr, protocol),
-            header_crypto: tokio_chacha20::config::Config::new(
-                [7; tokio_chacha20::KEY_BYTES].into(),
-            ),
-            payload_crypto: None,
-            zero_nonce_prefix: false,
-        }
+        HopConfig::new(
+            None,
+            stream_addr(addr, protocol),
+            tokio_chacha20::config::Config::new([7; tokio_chacha20::KEY_BYTES].into()),
+            None,
+        )
+        .unwrap()
     }
 
     fn entry(key: &RouteAddr) -> ConnPoolEntry<RouteAddr, Box<dyn IoConnection>> {
@@ -405,7 +397,7 @@ mod tests {
 
     fn empty_table() -> Arc<StreamConnectorTable> {
         Arc::new(StreamConnectorTable::new(
-            connector_config_cell(ConnectorConfig::default()).0,
+            connector_config_cell(ConnectorConfig::default()).0.bind,
             HashMap::new(),
         ))
     }
@@ -522,7 +514,7 @@ mod tests {
             session_table: None,
             pool: Swap::new(ConnPool::new(std::iter::empty())),
             connector_table: Arc::new(StreamConnectorTable::new(
-                connector_config_cell(ConnectorConfig::default()).0,
+                connector_config_cell(ConnectorConfig::default()).0.bind,
                 HashMap::new(),
             )),
             replay_validator: Arc::new(ae::anti_replay::ReplayValidator::new(

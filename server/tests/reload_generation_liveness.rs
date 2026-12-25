@@ -135,7 +135,7 @@ fn probing_config(probe_port: u16) -> String {
     format!(
         r#"
 [stream.upstream]
-"hop" = {{ address = "tcp://127.0.0.1:{probe_port}", header_key = "{HEADER_KEY}" }}
+"hop" = {{ address = "tcp://127.0.0.1:{probe_port}", tcp = {{ header_key = "{HEADER_KEY}" }} }}
 
 [access_server.stream.conn_selector]
 "default" = {{ chains = [{chains}], probe_rtt = true }}

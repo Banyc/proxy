@@ -481,7 +481,7 @@ fn spawn_process_actors(tasks: &mut Tasks) -> (SessionSpawner, RetentionActorSen
 fn runtime(tasks: &mut Tasks, connector_config: ConnectorConfigReader) -> Runtime {
     let (session_spawner, retention) = spawn_process_actors(tasks);
     let mut connector_drivers: ServerTasks = JoinSet::new();
-    let udp_connector = Arc::new(UdpConnector::new(connector_config.clone()));
+    let udp_connector = Arc::new(UdpConnector::new(connector_config.bind.clone()));
     let connector_table = Arc::new(build_concrete_stream_connector_table(
         connector_config,
         ConnectorResetSignal(Notify::new()),
@@ -557,7 +557,7 @@ fn generation(note: &str, listeners: &[(&str, u16)], responder: bool, outbound_v
         out.push_str(&format!(
             "[[reverse_tunnel.responder]]\n\
              listen_addr = \"tcp://127.0.0.1:0\"\n\
-             header_key = \"{HEADER_KEY}\"\n"
+             tcp = {{ header_key = \"{HEADER_KEY}\" }}\n"
         ));
     }
     out
@@ -765,8 +765,11 @@ async fn a_commit_that_loses_a_listener_installs_the_globals_and_commits_every_o
          global swap precedes the listener commit and is not rolled back"
     );
     assert_eq!(
-        connector_reader.current().bind.v4,
-        Some(Ipv4Addr::LOCALHOST),
+        connector_reader
+            .bind
+            .bind_addr_for("192.0.2.1:1".parse().unwrap())
+            .ip(),
+        std::net::IpAddr::V4(Ipv4Addr::LOCALHOST),
         "the failed commit must still have installed the new generation's connector \
          configuration: the shared cell is written before the listener commit"
     );

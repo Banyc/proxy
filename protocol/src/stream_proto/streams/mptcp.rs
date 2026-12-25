@@ -18,8 +18,7 @@ use common::{
         conn_handler::{
             ListenerBindError,
             stream::{
-                StreamProxyConnHandler, StreamProxyConnHandlerBuilder,
-                StreamProxyConnHandlerConfig, StreamProxyServerBuildError,
+                StreamProxyConnHandler, StreamProxyConnHandlerBuilder, StreamProxyServerBuildError,
             },
         },
         connect::stream::StreamConnect,
@@ -199,15 +198,31 @@ const MAX_SESSION_STREAMS: usize = 4;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct MptcpListenerProtocolConfig {
+    pub header_key: tokio_chacha20::config::ConfigBuilder,
+    pub payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MptcpProxyServerConfig {
     pub listen_addr: Arc<str>,
-    #[serde(flatten)]
-    pub inner: StreamProxyConnHandlerConfig,
+    #[serde(default)]
+    pub allow_loopback: bool,
+    #[serde(default)]
+    pub speed_limit: Option<f64>,
+    pub mptcp: MptcpListenerProtocolConfig,
 }
 impl MptcpProxyServerConfig {
     pub fn into_builder(self, stream_context: StreamRuntime) -> MptcpProxyServerBuilder {
         let listen_addr = Arc::clone(&self.listen_addr);
-        let inner = self.inner.into_builder(stream_context, listen_addr);
+        let inner = StreamProxyConnHandlerBuilder::from_parts(
+            self.mptcp.header_key,
+            self.mptcp.payload_key,
+            self.allow_loopback,
+            self.speed_limit,
+            stream_context,
+            listen_addr,
+        );
         MptcpProxyServerBuilder {
             listen_addr: self.listen_addr,
             inner,

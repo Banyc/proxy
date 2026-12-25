@@ -11,16 +11,14 @@ use tokio::{
 use tracing::instrument;
 
 use common::{
-    addr::any_addr,
-    connect::ConnectorConfigReader,
+    connect::ConnectorBindReader,
     error::AnyResult,
     loading,
     proxy_runtime::{
         conn_handler::{
             ListenerBindError,
             stream::{
-                StreamProxyConnHandler, StreamProxyConnHandlerBuilder,
-                StreamProxyConnHandlerConfig, StreamProxyServerBuildError,
+                StreamProxyConnHandler, StreamProxyConnHandlerBuilder, StreamProxyServerBuildError,
             },
         },
         connect::stream::StreamConnect,
@@ -130,11 +128,11 @@ pub use common::lifecycle::serve_loop::ServeLoopError;
 
 #[derive(Debug, Clone)]
 pub struct RtpConnector {
-    config: ConnectorConfigReader,
+    config: ConnectorBindReader,
     fec: bool,
 }
 impl RtpConnector {
-    pub fn new(config: ConnectorConfigReader, fec: bool) -> Self {
+    pub fn new(config: ConnectorBindReader, fec: bool) -> Self {
         Self { config, fec }
     }
 }
@@ -145,13 +143,7 @@ impl StreamConnect for RtpConnector {
         addr: SocketAddr,
         obfuscation: common::proxy_runtime::connect::stream::StreamObfuscation,
     ) -> io::Result<Box<dyn IoConnection>> {
-        let bind = self
-            .config
-            .current()
-            .bind
-            .get_matched(&addr.ip())
-            .map(|ip| SocketAddr::new(ip, 0))
-            .unwrap_or_else(|| any_addr(&addr.ip()));
+        let bind = self.config.bind_addr_for(addr);
         let connected = rtp::udp::connect_with(
             bind,
             addr,
@@ -231,18 +223,38 @@ impl AsyncWrite for AddressedRtpStream {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct RtpListenerProtocolConfig {
+    pub header_key: tokio_chacha20::config::ConfigBuilder,
+    pub payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
+    #[serde(default)]
+    pub zero_nonce_prefix: bool,
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RtpProxyServerConfig {
     pub listen_addr: Arc<str>,
-    #[serde(flatten)]
-    pub inner: StreamProxyConnHandlerConfig,
+    #[serde(default)]
+    pub allow_loopback: bool,
+    #[serde(default)]
+    pub speed_limit: Option<f64>,
+    pub rtp: RtpListenerProtocolConfig,
 }
 impl RtpProxyServerConfig {
     pub fn into_builder(self, stream_context: StreamRuntime) -> RtpProxyServerBuilder {
         let listen_addr = Arc::clone(&self.listen_addr);
-        let inner = self.inner.into_builder(stream_context, listen_addr);
+        let zero_nonce_prefix = self.rtp.zero_nonce_prefix;
+        let inner = StreamProxyConnHandlerBuilder::from_parts(
+            self.rtp.header_key,
+            self.rtp.payload_key,
+            self.allow_loopback,
+            self.speed_limit,
+            stream_context,
+            listen_addr,
+        );
         RtpProxyServerBuilder {
             listen_addr: self.listen_addr,
             inner,
+            zero_nonce_prefix,
         }
     }
 }
@@ -251,6 +263,7 @@ impl RtpProxyServerConfig {
 pub struct RtpProxyServerBuilder {
     pub listen_addr: Arc<str>,
     pub inner: StreamProxyConnHandlerBuilder,
+    pub zero_nonce_prefix: bool,
 }
 impl loading::Build for RtpProxyServerBuilder {
     type ConnHandler = StreamProxyConnHandler;
@@ -260,10 +273,16 @@ impl loading::Build for RtpProxyServerBuilder {
     async fn build_server(self) -> Result<Self::Server, Self::Err> {
         let listen_addr = self.listen_addr.clone();
         let session_spawner = self.inner.stream_context.session_spawner.clone();
+        let zero_nonce_prefix = self.zero_nonce_prefix;
         let stream_proxy = self.build_conn_handler()?;
-        build_rtp_proxy_server(listen_addr.as_ref(), stream_proxy, session_spawner)
-            .await
-            .map_err(|e| e.into())
+        build_rtp_proxy_server(
+            listen_addr.as_ref(),
+            stream_proxy,
+            session_spawner,
+            zero_nonce_prefix,
+        )
+        .await
+        .map_err(|e| e.into())
     }
 
     fn build_conn_handler(self) -> Result<Self::ConnHandler, Self::Err> {
@@ -285,6 +304,7 @@ pub async fn build_rtp_proxy_server(
     listen_addr: impl ToSocketAddrs,
     stream_proxy: StreamProxyConnHandler,
     session_spawner: SessionSpawner,
+    zero_nonce_prefix: bool,
 ) -> Result<RtpServer<StreamProxyConnHandler>, ListenerBindError> {
     let fec = false;
     // The rtp transport to this hop is always obfuscated with the derived
@@ -296,6 +316,7 @@ pub async fn build_rtp_proxy_server(
         listen_addr,
         rtp::udp::ListenerConfig {
             obfuscation_key,
+            obfuscation_zero_nonce_prefix: zero_nonce_prefix,
             ..rtp::udp::ListenerConfig::default()
         },
     )
@@ -303,4 +324,30 @@ pub async fn build_rtp_proxy_server(
     .map_err(ListenerBindError)?;
     let server = RtpServer::new(listener, stream_proxy, fec, session_spawner);
     Ok(server)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listener_config_is_protocol_owned_and_rejects_flat_keys_and_tcp_options() {
+        let valid = serde_json::from_str::<RtpProxyServerConfig>(
+            r#"{ "listen_addr": "127.0.0.1:7000", "rtp": { "header_key": "aGVsbG8", "zero_nonce_prefix": true } }"#,
+        )
+        .unwrap();
+        assert!(valid.rtp.zero_nonce_prefix);
+        assert!(!valid.allow_loopback);
+        let old_flat = serde_json::from_str::<RtpProxyServerConfig>(
+            r#"{ "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8" }"#,
+        );
+        assert!(old_flat.is_err(), "flat listener keys must be rejected");
+        let wrong_option = serde_json::from_str::<RtpProxyServerConfig>(
+            r#"{ "listen_addr": "127.0.0.1:7000", "rtp": { "header_key": "aGVsbG8", "bulk_listen_addr": "0.0.0.0:123" } }"#,
+        );
+        assert!(
+            wrong_option.is_err(),
+            "rtp_mux-only options must not be accepted by rtp"
+        );
+    }
 }

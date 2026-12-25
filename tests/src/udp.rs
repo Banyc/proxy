@@ -48,7 +48,7 @@ mod tests {
         UdpRuntime {
             session_table: None,
             connector: Arc::new(UdpConnector::new(
-                connector_config_cell(ConnectorConfig::default()).0,
+                connector_config_cell(ConnectorConfig::default()).0.bind,
             )),
             time_validator: Arc::new(TimeValidator::new(
                 VALIDATOR_TIME_FRAME + VALIDATOR_UDP_HDR_TTL,
@@ -92,13 +92,13 @@ mod tests {
                 loading::replace_conn_handler_channel();
             server.serve(set_conn_handler_rx).await
         });
-        HopConfig {
-            name: None,
-            address: common::proxy_runtime::addr::RouteAddr::udp(proxy_addr.into()),
-            header_crypto: crypto,
+        HopConfig::new(
+            None,
+            common::proxy_runtime::addr::RouteAddr::udp(proxy_addr.into()),
+            crypto,
             payload_crypto,
-            zero_nonce_prefix: false,
-        }
+        )
+        .unwrap()
     }
 
     async fn spawn_greet(
@@ -537,10 +537,7 @@ mod tests {
         // The hop's payload key is random; the client is handed a different
         // one, so the two sides cannot agree on the payload cipher.
         let hop = spawn_encrypted_proxy(&mut scope, "127.0.0.1:0").await;
-        let mismatched = HopConfig {
-            payload_crypto: Some(create_random_crypto()),
-            ..hop
-        };
+        let mismatched = hop.with_payload_crypto(Some(create_random_crypto()));
         // A destination that echoes whatever it receives, asserting nothing:
         // a mismatched key delivers garbage, not the request.
         let listener = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -630,7 +627,7 @@ mod tests {
         // test runtime.
         let mut connector_drivers = tokio::task::JoinSet::new();
         let connector_config = connector_config_cell(ConnectorConfig::default()).0;
-        let udp_connector = Arc::new(UdpConnector::new(connector_config.clone()));
+        let udp_connector = Arc::new(UdpConnector::new(connector_config.bind.clone()));
         let connector_table = Arc::new(build_concrete_stream_connector_table(
             connector_config,
             ConnectorResetSignal(Notify::new()),
@@ -751,16 +748,16 @@ mod tests {
             }
             other => panic!("unsupported mux protocol {other}"),
         };
-        HopConfig {
-            name: None,
-            address: RouteAddr {
+        HopConfig::new(
+            None,
+            RouteAddr {
                 address: proxy_addr.into(),
                 protocol: protocol.into(),
             },
-            header_crypto: crypto,
+            crypto,
             payload_crypto,
-            zero_nonce_prefix: false,
-        }
+        )
+        .unwrap()
     }
 
     async fn verify_udp_flows_over_mux_proxy(protocol: &str) {

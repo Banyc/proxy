@@ -431,12 +431,14 @@ mod tests {
 
     fn two_hop_chain() -> Arc<RouteChain> {
         use crate::route::HopConfig;
-        let hop = |addr: &str, key: u8| HopConfig {
-            name: None,
-            address: addr.parse().unwrap(),
-            header_crypto: tokio_chacha20::config::Config::new([key; 32].into()),
-            payload_crypto: None,
-            zero_nonce_prefix: false,
+        let hop = |addr: &str, key: u8| {
+            HopConfig::new(
+                None,
+                addr.parse().unwrap(),
+                tokio_chacha20::config::Config::new([key; 32].into()),
+                None,
+            )
+            .unwrap()
         };
         Arc::from([hop("tcp://10.0.0.1:9000", 1), hop("tcp://10.0.0.2:9001", 2)])
     }

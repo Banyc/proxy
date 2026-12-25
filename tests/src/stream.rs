@@ -66,7 +66,7 @@ mod tests {
         // here for the lifetime of the test runtime.
         let mut connector_drivers = tokio::task::JoinSet::new();
         let connector_config = connector_config_cell(ConnectorConfig::default()).0;
-        let udp_connector = UdpConnector::new(connector_config.clone());
+        let udp_connector = UdpConnector::new(connector_config.bind.clone());
         let connector_table = Arc::new(build_concrete_stream_connector_table(
             connector_config,
             connector_reset,
@@ -205,9 +205,10 @@ mod tests {
                 proxy_addr
             }
             ConcreteStreamType::Rtp => {
-                let server = build_rtp_proxy_server(addr.as_ref(), proxy, session_spawner.clone())
-                    .await
-                    .unwrap();
+                let server =
+                    build_rtp_proxy_server(addr.as_ref(), proxy, session_spawner.clone(), false)
+                        .await
+                        .unwrap();
                 let proxy_addr = server.listener().local_addr();
                 let (set_conn_handler_tx, set_conn_handler_rx) =
                     loading::replace_conn_handler_channel();
@@ -241,16 +242,16 @@ mod tests {
                 proxy_addr
             }
         };
-        HopConfig {
-            name: None,
-            address: RouteAddr {
+        HopConfig::new(
+            None,
+            RouteAddr {
                 address: proxy_addr.into(),
                 protocol: ty.to_string().into(),
             },
-            header_crypto: crypto,
+            crypto,
             payload_crypto,
-            zero_nonce_prefix: false,
-        }
+        )
+        .unwrap()
     }
 
     async fn spawn_greet(
@@ -421,10 +422,7 @@ mod tests {
             ConcreteStreamType::Tcp,
         )
         .await;
-        let mismatched = HopConfig {
-            payload_crypto: Some(create_random_crypto()),
-            ..hop
-        };
+        let mismatched = hop.with_payload_crypto(Some(create_random_crypto()));
         // A destination that echoes whatever it receives, asserting nothing:
         // a mismatched key delivers garbage, not the request.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -864,7 +862,7 @@ mod tests {
             common::header::codec::timed_write_header_async(
                 &mut encoded,
                 &header,
-                *proxy_config.header_crypto.key(),
+                *proxy_config.header_crypto().key(),
                 Duration::from_secs(10),
             )
             .await
@@ -881,7 +879,7 @@ mod tests {
             common::header::preamble::send_upgrade(
                 &mut preamble_bytes,
                 Duration::from_secs(10),
-                &proxy_config.header_crypto,
+                proxy_config.header_crypto(),
             )
             .await
             .unwrap();

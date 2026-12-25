@@ -408,6 +408,7 @@ pub struct RtpReverseTunnelResponderBuilder {
     pub(crate) key: Arc<str>,
     pub(crate) listen_addr: RouteAddr,
     pub(crate) header_key: tokio_chacha20::config::ConfigBuilder,
+    pub(crate) zero_nonce_prefix: bool,
     pub(crate) runtime: Runtime,
 }
 impl loading::Build for RtpReverseTunnelResponderBuilder {
@@ -425,6 +426,7 @@ impl loading::Build for RtpReverseTunnelResponderBuilder {
             self.listen_addr.address.to_string(),
             rtp_mux::RtpMuxServerConfig {
                 obfuscation_key: Some(rtp_mux::ObfuscationKey::from_bytes(*obfuscation_key.key())),
+                zero_nonce_prefix: self.zero_nonce_prefix,
                 ..Default::default()
             },
         )

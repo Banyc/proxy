@@ -465,7 +465,7 @@ fn runtime(tasks: &mut Tasks) -> Runtime {
     let (session_spawner, retention) = spawn_process_actors(tasks);
     let mut connector_drivers: ServerTasks = JoinSet::new();
     let connector_config = connector_config_cell(ConnectorConfig::default()).0;
-    let udp_connector = Arc::new(UdpConnector::new(connector_config.clone()));
+    let udp_connector = Arc::new(UdpConnector::new(connector_config.bind.clone()));
     let connector_table = Arc::new(build_concrete_stream_connector_table(
         connector_config,
         ConnectorResetSignal(Notify::new()),

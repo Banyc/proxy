@@ -1,7 +1,6 @@
 use async_trait::async_trait;
 use common::{
-    addr::any_addr,
-    connect::{ConnectorConfigReader, ConnectorResetSignal},
+    connect::{ConnectorResetSignal, RtpMuxConnectorConfigReader},
     proxy_runtime::connect::{
         stream::{StreamConnect, StreamObfuscation},
         udp::{UdpConnection, UdpMuxDialer},
@@ -28,25 +27,15 @@ pub struct RtpMuxConnector {
 
 impl RtpMuxConnector {
     pub fn new(
-        config: ConnectorConfigReader,
+        config: RtpMuxConnectorConfigReader,
         reset: ConnectorResetSignal,
         cc_link: Option<rtp::cc::CcSignalHub>,
     ) -> (Self, MuxConnectorDriver) {
         let bulk_config = config.clone();
-        let bind = Arc::new(move |addr: SocketAddr| {
-            config
-                .current()
-                .bind
-                .get_matched(&addr.ip())
-                .map(|ip| SocketAddr::new(ip, 0))
-                .unwrap_or_else(|| any_addr(&addr.ip()))
-        });
+        let bind = Arc::new(move |addr: SocketAddr| config.bind_addr_for(addr));
         let mut connector_config = ::rtp_mux::RtpMuxConnectorConfig::standard(bind);
         connector_config.bulk_addr = Arc::new(move |interactive: SocketAddr| {
-            match bulk_config
-                .current()
-                .rtp_mux_bulk_port_for(interactive.port())
-            {
+            match bulk_config.bulk_port_for(interactive.port()) {
                 Some(bulk) => Ok(SocketAddr::new(interactive.ip(), bulk)),
                 None => ::rtp_mux::bulk_lane_addr(interactive),
             }

@@ -10,15 +10,13 @@ use tokio::{
 };
 
 use common::{
-    addr::any_addr,
-    connect::ConnectorConfigReader,
+    connect::ConnectorBindReader,
     loading,
     proxy_runtime::{
         conn_handler::{
             ListenerBindError,
             stream::{
-                StreamProxyConnHandler, StreamProxyConnHandlerBuilder,
-                StreamProxyConnHandlerConfig, StreamProxyServerBuildError,
+                StreamProxyConnHandler, StreamProxyConnHandlerBuilder, StreamProxyServerBuildError,
             },
         },
         connect::stream::StreamConnect,
@@ -32,10 +30,10 @@ use super::listener::TcpServer;
 
 #[derive(Debug, Clone)]
 pub struct TcpConnector {
-    config: ConnectorConfigReader,
+    config: ConnectorBindReader,
 }
 impl TcpConnector {
-    pub fn new(config: ConnectorConfigReader) -> Self {
+    pub fn new(config: ConnectorBindReader) -> Self {
         Self { config }
     }
 }
@@ -46,13 +44,7 @@ impl StreamConnect for TcpConnector {
         addr: SocketAddr,
         _obfuscation: common::proxy_runtime::connect::stream::StreamObfuscation,
     ) -> io::Result<Box<dyn IoConnection>> {
-        let bind = self
-            .config
-            .current()
-            .bind
-            .get_matched(&addr.ip())
-            .map(|ip| SocketAddr::new(ip, 0))
-            .unwrap_or_else(|| any_addr(&addr.ip()));
+        let bind = self.config.bind_addr_for(addr);
         let socket = match addr.ip() {
             std::net::IpAddr::V4(_) => TcpSocket::new_v4()?,
             std::net::IpAddr::V6(_) => TcpSocket::new_v6()?,
@@ -111,15 +103,31 @@ impl HasIoAddr for AddressedTcpStream {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct TcpListenerProtocolConfig {
+    pub header_key: tokio_chacha20::config::ConfigBuilder,
+    pub payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TcpProxyServerConfig {
     pub listen_addr: Arc<str>,
-    #[serde(flatten)]
-    pub inner: StreamProxyConnHandlerConfig,
+    #[serde(default)]
+    pub allow_loopback: bool,
+    #[serde(default)]
+    pub speed_limit: Option<f64>,
+    pub tcp: TcpListenerProtocolConfig,
 }
 impl TcpProxyServerConfig {
     pub fn into_builder(self, stream_context: StreamRuntime) -> TcpProxyServerBuilder {
         let listen_addr = Arc::clone(&self.listen_addr);
-        let inner = self.inner.into_builder(stream_context, listen_addr);
+        let inner = StreamProxyConnHandlerBuilder::from_parts(
+            self.tcp.header_key,
+            self.tcp.payload_key,
+            self.allow_loopback,
+            self.speed_limit,
+            stream_context,
+            listen_addr,
+        );
         TcpProxyServerBuilder {
             listen_addr: self.listen_addr,
             inner,
@@ -227,7 +235,7 @@ mod tests {
                 ..Default::default()
             });
             let mut connector_drivers = tokio::task::JoinSet::new();
-            let udp_connector = UdpConnector::new(connector_config.clone());
+            let udp_connector = UdpConnector::new(connector_config.bind.clone());
             let connector_table = Arc::new(build_concrete_stream_connector_table(
                 connector_config,
                 connector_reset,
@@ -313,5 +321,33 @@ mod tests {
         // the proxy server keeps one alive for the test's lifetime, so the
         // reaper cannot finish on its own. Dropping `test_tasks` at the end of
         // the test aborts the server/origin/reaper as the backstop.
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    #[test]
+    fn tcp_listener_config_rejects_rtp_options_and_flat_keys() {
+        let valid = serde_json::from_str::<TcpProxyServerConfig>(
+            r#"{ "listen_addr": "127.0.0.1:7000", "tcp": { "header_key": "aGVsbG8" } }"#,
+        )
+        .unwrap();
+        assert!(!valid.allow_loopback);
+        assert!(
+            serde_json::from_str::<TcpProxyServerConfig>(
+                r#"{ "listen_addr": "127.0.0.1:7000", "tcp": { "header_key": "aGVsbG8", "zero_nonce_prefix": true } }"#
+            )
+            .is_err(),
+            "tcp must reject the rtp/rtp_mux nonce option"
+        );
+        assert!(
+            serde_json::from_str::<TcpProxyServerConfig>(
+                r#"{ "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8" }"#
+            )
+            .is_err(),
+            "flat listener keys must be rejected"
+        );
     }
 }

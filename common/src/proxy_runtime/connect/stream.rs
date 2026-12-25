@@ -12,7 +12,7 @@ use std::{
 
 use async_trait::async_trait;
 
-use crate::{connect::ConnectorConfigReader, stream_runtime::IoConnection};
+use crate::{connect::ConnectorBindReader, stream_runtime::IoConnection};
 
 /// Per-connection datagram-obfuscation policy for the rtp/rtpmux transports:
 /// the shared key (if obfuscated) and whether writers opt into the
@@ -182,13 +182,13 @@ impl Drop for NamedStreamRegistration {
 
 #[derive(Debug)]
 pub struct StreamConnectorTable {
-    config: ConnectorConfigReader,
+    config: ConnectorBindReader,
     connectors: HashMap<Arc<str>, Arc<dyn StreamConnect>>,
     named: Arc<NamedStreamRegistry>,
 }
 impl StreamConnectorTable {
     pub fn new(
-        config: ConnectorConfigReader,
+        config: ConnectorBindReader,
         connectors: HashMap<Arc<str>, Arc<dyn StreamConnect>>,
     ) -> Self {
         Self {
@@ -198,12 +198,7 @@ impl StreamConnectorTable {
         }
     }
     pub fn bind_addr_for(&self, peer: SocketAddr) -> SocketAddr {
-        self.config
-            .current()
-            .bind
-            .get_matched(&peer.ip())
-            .map(|ip| SocketAddr::new(ip, 0))
-            .unwrap_or_else(|| crate::addr::any_addr(&peer.ip()))
+        self.config.bind_addr_for(peer)
     }
 }
 impl StreamConnectorTable {
@@ -365,7 +360,9 @@ mod tests {
 
     fn empty_table() -> StreamConnectorTable {
         StreamConnectorTable::new(
-            crate::connect::connector_config_cell(ConnectorConfig::default()).0,
+            crate::connect::connector_config_cell(ConnectorConfig::default())
+                .0
+                .bind,
             HashMap::new(),
         )
     }
@@ -396,7 +393,9 @@ mod tests {
             error_kind: io::ErrorKind::NetworkUnreachable,
         });
         let table = StreamConnectorTable::new(
-            crate::connect::connector_config_cell(ConnectorConfig::default()).0,
+            crate::connect::connector_config_cell(ConnectorConfig::default())
+                .0
+                .bind,
             HashMap::from([(
                 Arc::from(STREAM_TYPE),
                 connector.clone() as Arc<dyn StreamConnect>,
@@ -436,7 +435,9 @@ mod tests {
             error_kind: io::ErrorKind::ConnectionRefused,
         });
         let table = StreamConnectorTable::new(
-            crate::connect::connector_config_cell(ConnectorConfig::default()).0,
+            crate::connect::connector_config_cell(ConnectorConfig::default())
+                .0
+                .bind,
             HashMap::from([(
                 Arc::from(STREAM_TYPE),
                 connector.clone() as Arc<dyn StreamConnect>,

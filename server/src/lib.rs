@@ -148,7 +148,7 @@ where
     // connector holds a reader clone.
     let (connector_config_reader, connector_config_updater) =
         connector_config_cell(ConnectorConfig::default());
-    let udp_connector = Arc::new(UdpConnector::new(connector_config_reader.clone()));
+    let udp_connector = Arc::new(UdpConnector::new(connector_config_reader.bind.clone()));
     let stream_connector_table = Arc::new(build_concrete_stream_connector_table(
         connector_config_reader.clone(),
         connector_reset,
@@ -475,6 +475,19 @@ mod tests {
         toml::from_str(src).unwrap()
     }
 
+    #[test]
+    fn checked_in_example_config_parses_with_protocol_blocks() {
+        let config = server_config(include_str!("../config.toml"));
+        assert!(
+            config.connector.bind.v4.is_none() && config.connector.bind.v6.is_none(),
+            "the example connector has no fixed bind"
+        );
+        assert!(matches!(
+            config.stream.upstream.get("rtpmux1").map(|h| &h.protocol),
+            Some(common::route::HopProtocolConfig::RtpMux(_))
+        ));
+    }
+
     /// The release notes in `local/deploy/deploy.toml` say the process-wide
     /// interactive/bulk CC signal hub (`rtp::cc::CcSignalHub`) is wired
     /// unconditionally and that no configuration key disables it: `main`
@@ -535,10 +548,10 @@ mod tests {
         // Two config files both defining `stream.upstream.a` must be rejected:
         // a later file may add keys, never silently override an earlier one.
         let first = server_config(
-            "[stream.upstream.a]\naddress = \"tcp://127.0.0.1:1\"\nheader_key = \"aGVsbG8\"\n",
+            "[stream.upstream.a]\naddress = \"tcp://127.0.0.1:1\"\ntcp = { header_key = \"aGVsbG8\" }\n",
         );
         let second = server_config(
-            "[stream.upstream.a]\naddress = \"tcp://127.0.0.1:2\"\nheader_key = \"aGVsbG8\"\n",
+            "[stream.upstream.a]\naddress = \"tcp://127.0.0.1:2\"\ntcp = { header_key = \"aGVsbG8\" }\n",
         );
         let err = first.merge(second).unwrap_err();
         assert!(format!("{err}").contains("Repeated key"), "{err}");
@@ -547,10 +560,10 @@ mod tests {
     #[test]
     fn merging_config_files_keeps_every_distinct_upstream_key() {
         let first = server_config(
-            "[stream.upstream.a]\naddress = \"tcp://127.0.0.1:1\"\nheader_key = \"aGVsbG8\"\n",
+            "[stream.upstream.a]\naddress = \"tcp://127.0.0.1:1\"\ntcp = { header_key = \"aGVsbG8\" }\n",
         );
         let second = server_config(
-            "[stream.upstream.b]\naddress = \"tcp://127.0.0.1:2\"\nheader_key = \"aGVsbG8\"\n",
+            "[stream.upstream.b]\naddress = \"tcp://127.0.0.1:2\"\ntcp = { header_key = \"aGVsbG8\" }\n",
         );
         let merged = first.merge(second).unwrap();
         assert!(merged.stream.upstream.contains_key("a"));
@@ -572,11 +585,11 @@ v4 = "127.0.0.1"
 
 [stream.upstream.stream_a]
 address = "tcp://127.0.0.1:1"
-header_key = "aGVsbG8"
+tcp = { header_key = "aGVsbG8" }
 
 [udp.upstream.udp_a]
 address = "127.0.0.1:1"
-header_key = "aGVsbG8"
+udp = { header_key = "aGVsbG8" }
 
 [stream]
 pool = ["pool_a"]
@@ -588,12 +601,12 @@ conn_selector = "default"
 
 [[proxy_server.tcp_server]]
 listen_addr = "127.0.0.1:1"
-header_key = "aGVsbG8"
 allow_loopback = true
+tcp = { header_key = "aGVsbG8" }
 
 [[reverse_tunnel.responder]]
 listen_addr = "tcp://127.0.0.1:1"
-header_key = "aGVsbG8"
+tcp = { header_key = "aGVsbG8" }
 "#,
         );
         let second = server_config(
@@ -603,11 +616,11 @@ v6 = "::1"
 
 [stream.upstream.stream_b]
 address = "tcp://127.0.0.1:2"
-header_key = "aGVsbG8"
+tcp = { header_key = "aGVsbG8" }
 
 [udp.upstream.udp_b]
 address = "127.0.0.1:2"
-header_key = "aGVsbG8"
+udp = { header_key = "aGVsbG8" }
 
 [stream]
 pool = ["pool_b"]
@@ -619,12 +632,12 @@ conn_selector = "default"
 
 [[proxy_server.tcp_server]]
 listen_addr = "127.0.0.1:2"
-header_key = "aGVsbG8"
 allow_loopback = true
+tcp = { header_key = "aGVsbG8" }
 
 [[reverse_tunnel.responder]]
 listen_addr = "tcp://127.0.0.1:2"
-header_key = "aGVsbG8"
+tcp = { header_key = "aGVsbG8" }
 "#,
         );
         let merged = first.merge(second).unwrap();

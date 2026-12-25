@@ -51,7 +51,7 @@ fn udp_context(tasks: &mut Tasks) -> UdpRuntime {
     UdpRuntime {
         session_table: None,
         connector: Arc::new(UdpConnector::new(
-            connector_config_cell(ConnectorConfig::default()).0,
+            connector_config_cell(ConnectorConfig::default()).0.bind,
         )),
         time_validator: Arc::new(TimeValidator::new(
             VALIDATOR_TIME_FRAME + VALIDATOR_UDP_HDR_TTL,

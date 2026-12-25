@@ -255,7 +255,7 @@ fn config_probe(note: &str, hop_port: u16) -> String {
     format!(
         r#"# {note}
 [stream.upstream]
-"hop" = {{ address = "tcp://127.0.0.1:{hop_port}", header_key = "{HEADER_KEY}" }}
+"hop" = {{ address = "tcp://127.0.0.1:{hop_port}", tcp = {{ header_key = "{HEADER_KEY}" }} }}
 
 [access_server.stream.conn_selector]
 "default" = {{ chains = [{{ weight = 1, chain = ["hop"] }}], probe_rtt = true }}

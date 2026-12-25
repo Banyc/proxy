@@ -23,6 +23,16 @@ Proxy may select TCP or RTP as the transport beneath mux, but transport-independ
   - as an traffic proxy, it:
     - is only responsible to a fragment of the stream (TCP) or a datagram (UDP), so that those responsibilities can be stacked and form a proxy chain
 
+## Configuration layout
+
+Config fields are owned by the protocol that consumes them; no protocol accepts another protocol's options.
+
+- `[connector]` carries only the shared dial `bind`. The rtp_mux-only bulk-port map lives in `[connector.rtp_mux]` as `bulk_port = [...]`.
+- Each `[stream.upstream]` / `[udp.upstream]` hop names one protocol block matching its address scheme: `tcp`, `tcp_mux`, `kcp`, `mptcp`, `rtp`, `rtp_mux`, `udp`, `revtun_tcp`, or `revtun_rtp`. The block owns `header_key`/`payload_key`; only `rtp` and `rtp_mux` blocks accept `zero_nonce_prefix`.
+- Each `[[proxy_server.*_server]]` listener owns a protocol block of the same name (`tcp`, `tcp_mux`, `udp`, `kcp`, `mptcp`, `rtp`, `rtp_mux`). The listener keeps shared `listen_addr`/`allow_loopback`/`speed_limit`; keys and protocol options (`bulk_listen_addr`, `zero_nonce_prefix`) live inside the block.
+- Reverse-tunnel `responder` and `initiator` entries likewise carry `tcp` or `rtp_mux` blocks matching their address scheme; `rtp_mux` accepts `zero_nonce_prefix`.
+- The old flat keys (`header_key`/`payload_key` on the hop or listener, `rtp_mux_bulk_port` under `[connector]`, flat `bulk_listen_addr`/`zero_nonce_prefix` on listeners) are rejected. See `server/config.toml` for examples.
+
 ## Named reverse tunnels
 
 A private-side initiator can establish an outbound tunnel to a public-side responder and register it under a name. Neither endpoint has a destination: the destination still comes from the normal proxy-chain request header. The public side can use the registered tunnel as either a stream or UDP hop; one mux substream carries each UDP flow and preserves its datagram boundaries.

@@ -81,6 +81,7 @@ pub struct ReverseTunnelInitiatorHandler {
     pub(crate) responder_addr: RouteAddr,
     pub(crate) transport: ReverseTunnelTransport,
     pub(crate) registration_crypto: tokio_chacha20::config::Config,
+    pub(crate) zero_nonce_prefix: bool,
     pub(crate) stream_proxy: Arc<StreamProxyConnHandler>,
     pub(crate) udp_proxy: Arc<UdpProxyConnHandler>,
     pub(crate) stream_runtime: StreamRuntime,
@@ -216,9 +217,11 @@ async fn run_rtp_initiator(
         let bind: rtp_mux::BindSelector = Arc::new(move |peer| connector_table.bind_addr_for(peer));
         match rtp_mux::connect_bidirectional_session(
             addr,
-            rtp_mux::RtpMuxConnectorConfig::standard(bind).with_obfuscation_key(Some(
-                rtp_mux::ObfuscationKey::from_bytes(*handler.registration_crypto.key()),
-            )),
+            rtp_mux::RtpMuxConnectorConfig::standard(bind)
+                .with_obfuscation_key(Some(rtp_mux::ObfuscationKey::from_bytes(
+                    *handler.registration_crypto.key(),
+                )))
+                .with_zero_nonce_prefix(handler.zero_nonce_prefix),
         )
         .await
         {
@@ -411,10 +414,12 @@ impl ReverseTunnelInitiatorBuilder {
         let transport = initiator_transport(&self.config.responder_addr.0)?;
         let registration_crypto = self
             .config
-            .header_key
+            .protocol
+            .header_key()
             .build()
             .map_err(|error| BuildError::HeaderCrypto(error.source.to_string()))?;
-        let payload_crypto = build_payload_crypto(self.config.payload_key)?;
+        let payload_crypto = build_payload_crypto(self.config.protocol.payload_key().cloned())?;
+        let zero_nonce_prefix = self.config.protocol.zero_nonce_prefix();
         let stream_proxy = Arc::new(StreamProxyConnHandler::new(
             registration_crypto.clone(),
             payload_crypto.clone(),
@@ -435,6 +440,7 @@ impl ReverseTunnelInitiatorBuilder {
             responder_addr: self.config.responder_addr.0,
             transport,
             registration_crypto,
+            zero_nonce_prefix,
             stream_proxy,
             udp_proxy,
             stream_runtime: self.runtime.stream,

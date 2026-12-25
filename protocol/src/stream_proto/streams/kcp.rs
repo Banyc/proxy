@@ -12,16 +12,15 @@ use tokio_kcp::{KcpConfig, KcpListener, KcpNoDelayConfig, KcpStream};
 use tracing::instrument;
 
 use common::{
-    addr::{any_addr, dialable_addr},
-    connect::ConnectorConfigReader,
+    addr::dialable_addr,
+    connect::ConnectorBindReader,
     error::AnyResult,
     loading,
     proxy_runtime::{
         conn_handler::{
             ListenerBindError,
             stream::{
-                StreamProxyConnHandler, StreamProxyConnHandlerBuilder,
-                StreamProxyConnHandlerConfig, StreamProxyServerBuildError,
+                StreamProxyConnHandler, StreamProxyConnHandlerBuilder, StreamProxyServerBuildError,
             },
         },
         connect::stream::StreamConnect,
@@ -134,10 +133,10 @@ pub use common::lifecycle::serve_loop::ServeLoopError;
 
 #[derive(Debug, Clone)]
 pub struct KcpConnector {
-    config: ConnectorConfigReader,
+    config: ConnectorBindReader,
 }
 impl KcpConnector {
-    pub fn new(config: ConnectorConfigReader) -> Self {
+    pub fn new(config: ConnectorBindReader) -> Self {
         Self { config }
     }
 }
@@ -148,13 +147,7 @@ impl StreamConnect for KcpConnector {
         addr: SocketAddr,
         _obfuscation: common::proxy_runtime::connect::stream::StreamObfuscation,
     ) -> io::Result<Box<dyn IoConnection>> {
-        let bind = self
-            .config
-            .current()
-            .bind
-            .get_matched(&addr.ip())
-            .map(|ip| SocketAddr::new(ip, 0))
-            .unwrap_or_else(|| any_addr(&addr.ip()));
+        let bind = self.config.bind_addr_for(addr);
         let socket = UdpSocket::bind(bind).await?;
         let local_addr = socket.local_addr()?;
         let config = fast_kcp_config();
@@ -228,15 +221,31 @@ impl AsyncWrite for AddressedKcpStream {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct KcpListenerProtocolConfig {
+    pub header_key: tokio_chacha20::config::ConfigBuilder,
+    pub payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct KcpProxyServerConfig {
     pub listen_addr: Arc<str>,
-    #[serde(flatten)]
-    pub inner: StreamProxyConnHandlerConfig,
+    #[serde(default)]
+    pub allow_loopback: bool,
+    #[serde(default)]
+    pub speed_limit: Option<f64>,
+    pub kcp: KcpListenerProtocolConfig,
 }
 impl KcpProxyServerConfig {
     pub fn into_builder(self, stream_context: StreamRuntime) -> KcpProxyServerBuilder {
         let listen_addr = Arc::clone(&self.listen_addr);
-        let inner = self.inner.into_builder(stream_context, listen_addr);
+        let inner = StreamProxyConnHandlerBuilder::from_parts(
+            self.kcp.header_key,
+            self.kcp.payload_key,
+            self.allow_loopback,
+            self.speed_limit,
+            stream_context,
+            listen_addr,
+        );
         KcpProxyServerBuilder {
             listen_addr: self.listen_addr,
             inner,
@@ -313,7 +322,8 @@ mod tests {
                 bind: DualStackBind { v4: None, v6: None },
                 ..Default::default()
             })
-            .0,
+            .0
+            .bind,
         );
         let stream = connector
             .connect(
@@ -354,7 +364,8 @@ mod tests {
                 bind: DualStackBind { v4: None, v6: None },
                 ..Default::default()
             })
-            .0,
+            .0
+            .bind,
         );
         // Dial the exact address the listener reported (unspecified).
         let mut stream = connector

@@ -13,10 +13,14 @@ use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct UdpProxyServerConfig {
-    pub listen_addr: Arc<str>,
+pub struct UdpListenerProtocolConfig {
     pub header_key: tokio_chacha20::config::ConfigBuilder,
     pub payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
+}
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UdpProxyServerConfig {
+    pub listen_addr: Arc<str>,
     #[serde(default)]
     pub allow_loopback: bool,
     /// Per-listener egress speed limit in bytes/s. `None` (the default) means
@@ -24,6 +28,7 @@ pub struct UdpProxyServerConfig {
     /// listener (the `Limiter` is `Arc`-backed and cloned per connection).
     #[serde(default)]
     pub speed_limit: Option<f64>,
+    pub udp: UdpListenerProtocolConfig,
 }
 
 #[derive(Debug, Clone)]
@@ -46,10 +51,11 @@ impl loading::Build for UdpProxyServerBuilder {
     fn build_conn_handler(self) -> Result<Self::ConnHandler, Self::Err> {
         let header_crypto = self
             .config
+            .udp
             .header_key
             .build()
             .map_err(|e| UdpProxyBuildError::HeaderCrypto(e.source.to_string()))?;
-        let payload_crypto = match self.config.payload_key {
+        let payload_crypto = match self.config.udp.payload_key {
             Some(payload_crypto) => Some(
                 payload_crypto
                     .build()
@@ -102,18 +108,20 @@ mod tests {
         let builder = UdpProxyServerBuilder {
             config: UdpProxyServerConfig {
                 listen_addr: "127.0.0.1:0".into(),
-                header_key: tokio_chacha20::config::ConfigBuilder("aGVsbG8".to_owned()),
-                payload_key: Some(tokio_chacha20::config::ConfigBuilder(
-                    "c2VjcmV0LXByb3h5LWtleQ!!".to_owned(),
-                )),
                 allow_loopback: false,
                 speed_limit: None,
+                udp: UdpListenerProtocolConfig {
+                    header_key: tokio_chacha20::config::ConfigBuilder("aGVsbG8".to_owned()),
+                    payload_key: Some(tokio_chacha20::config::ConfigBuilder(
+                        "c2VjcmV0LXByb3h5LWtleQ!!".to_owned(),
+                    )),
+                },
             },
             udp_context: UdpRuntime {
                 session_table: None,
                 time_validator: Arc::new(TimeValidator::new(Duration::from_secs(1))),
                 connector: Arc::new(UdpConnector::new(
-                    connector_config_cell(ConnectorConfig::default()).0,
+                    connector_config_cell(ConnectorConfig::default()).0.bind,
                 )),
                 session_spawner: {
                     let (spawner, _rx) = common::session::SessionSpawner::channel();
@@ -135,5 +143,33 @@ mod tests {
         );
         assert!(!format!("{e}").contains("c2VjcmV0"), "{e}");
         assert!(!format!("{e:?}").contains("c2VjcmV0"), "{e:?}");
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    #[test]
+    fn udp_listener_config_is_protocol_owned_and_rejects_flat_keys() {
+        let valid = serde_json::from_str::<UdpProxyServerConfig>(
+            r#"{ "listen_addr": "127.0.0.1:7000", "udp": { "header_key": "aGVsbG8" } }"#,
+        )
+        .unwrap();
+        assert!(!valid.allow_loopback);
+        assert!(
+            serde_json::from_str::<UdpProxyServerConfig>(
+                r#"{ "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8" }"#
+            )
+            .is_err(),
+            "flat listener keys must be rejected"
+        );
+        assert!(
+            serde_json::from_str::<UdpProxyServerConfig>(
+                r#"{ "listen_addr": "127.0.0.1:7000", "udp": { "header_key": "aGVsbG8", "zero_nonce_prefix": true } }"#
+            )
+            .is_err(),
+            "udp must reject the rtp/rtp_mux nonce option"
+        );
     }
 }

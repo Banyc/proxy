@@ -24,10 +24,10 @@ use server::{
 /// with all listeners on an ephemeral port.
 const VALID: &str = r#"
 [stream.upstream]
-"hop1" = { address = "tcp://127.0.0.1:9", header_key = "cHJveHktZXhhbXBsZS1rZXk" }
+"hop1" = { address = "tcp://127.0.0.1:9", tcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk" } }
 
 [udp.upstream]
-"uhop1" = { address = "127.0.0.1:9", header_key = "cHJveHktZXhhbXBsZS1rZXk" }
+"uhop1" = { address = "127.0.0.1:9", udp = { header_key = "cHJveHktZXhhbXBsZS1rZXk" } }
 
 [access_server.stream.conn_selector]
 "default" = { chains = [{ weight = 1, chain = ["hop1"] }], probe_rtt = false }
@@ -62,38 +62,38 @@ conn_selector = "default"
 
 [[proxy_server.tcp_server]]
 listen_addr = "127.0.0.1:0"
-header_key = "cHJveHktZXhhbXBsZS1rZXk"
 allow_loopback = true
+tcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk" }
 
 [[proxy_server.tcp_mux_server]]
 listen_addr = "127.0.0.1:0"
-header_key = "cHJveHktZXhhbXBsZS1rZXk"
 allow_loopback = true
+tcp_mux = { header_key = "cHJveHktZXhhbXBsZS1rZXk" }
 
 [[proxy_server.udp_server]]
 listen_addr = "127.0.0.1:0"
-header_key = "cHJveHktZXhhbXBsZS1rZXk"
 allow_loopback = true
+udp = { header_key = "cHJveHktZXhhbXBsZS1rZXk" }
 
 [[proxy_server.kcp_server]]
 listen_addr = "127.0.0.1:0"
-header_key = "cHJveHktZXhhbXBsZS1rZXk"
 allow_loopback = true
+kcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk" }
 
 [[proxy_server.mptcp_server]]
 listen_addr = "127.0.0.1:0"
-header_key = "cHJveHktZXhhbXBsZS1rZXk"
 allow_loopback = true
+mptcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk" }
 
 [[proxy_server.rtp_server]]
 listen_addr = "127.0.0.1:0"
-header_key = "cHJveHktZXhhbXBsZS1rZXk"
 allow_loopback = true
+rtp = { header_key = "cHJveHktZXhhbXBsZS1rZXk" }
 
 [[proxy_server.rtp_mux_server]]
 listen_addr = "127.0.0.1:0"
-header_key = "cHJveHktZXhhbXBsZS1rZXk"
 allow_loopback = true
+rtp_mux = { header_key = "cHJveHktZXhhbXBsZS1rZXk" }
 "#;
 
 /// A config that deserializes but whose route resolution fails: every
@@ -244,13 +244,13 @@ async fn a_malformed_config_surfaces_as_a_read_error() {
 const DUPLICATE_LISTEN_ADDR: &str = r#"
 [[proxy_server.tcp_server]]
 listen_addr = "127.0.0.1:0"
-header_key = "cHJveHktZXhhbXBsZS1rZXk"
 allow_loopback = true
+tcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk" }
 
 [[proxy_server.tcp_server]]
 listen_addr = "127.0.0.1:0"
-header_key = "cHJveHktZXhhbXBsZS1rZXk"
 allow_loopback = true
+tcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk" }
 "#;
 
 /// The startup path refuses such a config with the address to drop on the

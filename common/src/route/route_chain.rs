@@ -35,13 +35,13 @@ pub fn convert_proxies_to_header_crypto_pairs(
             let route_req = RouteRequest {
                 upstream: Some(next_node.address.clone()),
             };
-            (route_req, &node.header_crypto)
+            (route_req, node.header_crypto())
         })
         .collect::<Vec<_>>();
     let route_req = RouteRequest {
         upstream: destination,
     };
-    pairs.push((route_req, &nodes.last().unwrap().header_crypto));
+    pairs.push((route_req, nodes.last().unwrap().header_crypto()));
     pairs
 }
 
@@ -447,21 +447,19 @@ mod tests {
         }
         let conn: HashMap<Arc<str>, HopConfig> = HashMap::from([(
             Arc::from("tcp1"),
-            HopConfig {
-                name: None,
-                address: "tcp://127.0.0.1:1".parse().unwrap(),
-                header_crypto: tokio_chacha20::config::Config::new(
-                    [7; tokio_chacha20::KEY_BYTES].into(),
-                ),
-                payload_crypto: None,
-                zero_nonce_prefix: false,
-            },
+            HopConfig::new(
+                None,
+                "tcp://127.0.0.1:1".parse().unwrap(),
+                tokio_chacha20::config::Config::new([7; tokio_chacha20::KEY_BYTES].into()),
+                None,
+            )
+            .unwrap(),
         )]);
         let matcher = Arc::new(HashMap::new());
         let conn_selector = HashMap::new();
         let tracer: Arc<dyn ProbeRtt + Send + Sync> = Arc::new(NoTracer);
         let connector_table = Arc::new(StreamConnectorTable::new(
-            connector_config_cell(ConnectorConfig::default()).0,
+            connector_config_cell(ConnectorConfig::default()).0.bind,
             HashMap::new(),
         ));
         let registries = Registries {

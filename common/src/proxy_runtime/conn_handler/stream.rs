@@ -18,7 +18,6 @@ use crate::{
     },
 };
 use async_speed_limit::Limiter;
-use serde::Deserialize;
 use thiserror::Error;
 use tracing::{info, instrument, trace, warn};
 
@@ -37,37 +36,6 @@ impl fmt::Display for StreamProxyFinished {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StreamProxyConnHandlerConfig {
-    pub header_key: tokio_chacha20::config::ConfigBuilder,
-    pub payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
-    #[serde(default)]
-    pub allow_loopback: bool,
-    /// Per-listener egress speed limit in bytes/s. `None` (the default) means
-    /// unlimited. The limit is shared across all connections of a single
-    /// listener (the `Limiter` is `Arc`-backed and cloned per connection).
-    #[serde(default)]
-    pub speed_limit: Option<f64>,
-}
-
-impl StreamProxyConnHandlerConfig {
-    pub fn into_builder(
-        self,
-        stream_context: StreamRuntime,
-        listen_addr: Arc<str>,
-    ) -> StreamProxyConnHandlerBuilder {
-        StreamProxyConnHandlerBuilder {
-            header_key: self.header_key,
-            payload_key: self.payload_key,
-            allow_loopback: self.allow_loopback,
-            speed_limit: self.speed_limit,
-            stream_context,
-            listen_addr,
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct StreamProxyConnHandlerBuilder {
     pub header_key: tokio_chacha20::config::ConfigBuilder,
@@ -78,6 +46,24 @@ pub struct StreamProxyConnHandlerBuilder {
     pub listen_addr: Arc<str>,
 }
 impl StreamProxyConnHandlerBuilder {
+    pub fn from_parts(
+        header_key: tokio_chacha20::config::ConfigBuilder,
+        payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
+        allow_loopback: bool,
+        speed_limit: Option<f64>,
+        stream_context: StreamRuntime,
+        listen_addr: Arc<str>,
+    ) -> Self {
+        Self {
+            header_key,
+            payload_key,
+            allow_loopback,
+            speed_limit,
+            stream_context,
+            listen_addr,
+        }
+    }
+
     pub fn build(self) -> Result<StreamProxyConnHandler, StreamProxyServerBuildError> {
         let header_crypto = self
             .header_key

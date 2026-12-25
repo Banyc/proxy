@@ -2,15 +2,13 @@ use std::{io, net::SocketAddr, sync::Arc};
 
 use async_trait::async_trait;
 use common::{
-    addr::any_addr,
-    connect::{ConnectorConfigReader, ConnectorResetSignal},
+    connect::{ConnectorBindReader, ConnectorResetSignal},
     error::AnyResult,
     loading::{self, ReloadableHandler},
     proxy_runtime::{
         conn_handler::{
             ListenerBindError,
-            stream::StreamProxyServerBuildError,
-            stream::{StreamProxyConnHandlerBuilder, StreamProxyConnHandlerConfig},
+            stream::{StreamProxyConnHandlerBuilder, StreamProxyServerBuildError},
         },
         connect::{
             stream::StreamConnect,
@@ -227,7 +225,7 @@ pub struct TcpMuxConnector {
 }
 impl TcpMuxConnector {
     pub fn new(
-        config: ConnectorConfigReader,
+        config: ConnectorBindReader,
         reset: ConnectorResetSignal,
     ) -> (Self, MuxConnectorDriver) {
         let (connect_request_tx, connect_request_rx) = connect_request_channel();
@@ -235,12 +233,7 @@ impl TcpMuxConnector {
             run_mux_connector(reset, connect_request_rx, move |addr| {
                 let config = config.clone();
                 async move {
-                    let bind = config
-                        .current()
-                        .bind
-                        .get_matched(&addr.ip())
-                        .map(|ip| SocketAddr::new(ip, 0))
-                        .unwrap_or_else(|| any_addr(&addr.ip()));
+                    let bind = config.bind_addr_for(addr);
                     let socket = match addr.ip() {
                         std::net::IpAddr::V4(_) => TcpSocket::new_v4()?,
                         std::net::IpAddr::V6(_) => TcpSocket::new_v6()?,
@@ -298,15 +291,31 @@ impl StreamConnect for TcpMuxConnector {
 }
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct TcpMuxListenerProtocolConfig {
+    pub header_key: tokio_chacha20::config::ConfigBuilder,
+    pub payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TcpMuxProxyServerConfig {
     pub listen_addr: Arc<str>,
-    #[serde(flatten)]
-    pub inner: StreamProxyConnHandlerConfig,
+    #[serde(default)]
+    pub allow_loopback: bool,
+    #[serde(default)]
+    pub speed_limit: Option<f64>,
+    pub tcp_mux: TcpMuxListenerProtocolConfig,
 }
 impl TcpMuxProxyServerConfig {
     pub fn into_builder(self, runtime: Runtime) -> TcpMuxProxyServerBuilder {
         let listen_addr = Arc::clone(&self.listen_addr);
-        let inner = self.inner.into_builder(runtime.stream, listen_addr);
+        let inner = StreamProxyConnHandlerBuilder::from_parts(
+            self.tcp_mux.header_key,
+            self.tcp_mux.payload_key,
+            self.allow_loopback,
+            self.speed_limit,
+            runtime.stream,
+            listen_addr,
+        );
         TcpMuxProxyServerBuilder {
             listen_addr: self.listen_addr,
             inner,
@@ -394,5 +403,33 @@ mod tests {
     fn a_reset_connection_is_an_error_not_a_panic() {
         let error = socket_addr_pair(&ResetAddressQuery).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    #[test]
+    fn tcp_mux_listener_config_rejects_rtp_options_and_flat_keys() {
+        let valid = serde_json::from_str::<TcpMuxProxyServerConfig>(
+            r#"{ "listen_addr": "127.0.0.1:7000", "tcp_mux": { "header_key": "aGVsbG8" } }"#,
+        )
+        .unwrap();
+        assert!(!valid.allow_loopback);
+        assert!(
+            serde_json::from_str::<TcpMuxProxyServerConfig>(
+                r#"{ "listen_addr": "127.0.0.1:7000", "tcp_mux": { "header_key": "aGVsbG8", "zero_nonce_prefix": true } }"#
+            )
+            .is_err(),
+            "tcp_mux must reject the rtp/rtp_mux nonce option"
+        );
+        assert!(
+            serde_json::from_str::<TcpMuxProxyServerConfig>(
+                r#"{ "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8" }"#
+            )
+            .is_err(),
+            "flat listener keys must be rejected"
+        );
     }
 }

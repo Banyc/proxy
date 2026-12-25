@@ -80,7 +80,7 @@ fn runtime(tasks: &mut Tasks) -> Runtime {
     let (session_spawner, retention) = spawn_process_actors(tasks);
     let mut connector_drivers: ServerTasks = JoinSet::new();
     let connector_config = connector_config_cell(ConnectorConfig::default()).0;
-    let udp_connector = Arc::new(UdpConnector::new(connector_config.clone()));
+    let udp_connector = Arc::new(UdpConnector::new(connector_config.bind.clone()));
     let connector_table = Arc::new(build_concrete_stream_connector_table(
         connector_config,
         ConnectorResetSignal(Notify::new()),
@@ -135,22 +135,22 @@ fn proxy_config(tcp: bool, tcp_mux: bool, udp: bool) -> ProxyServerConfig {
     if tcp {
         value["tcp_server"] = serde_json::json!([{
             "listen_addr": "127.0.0.1:0",
-            "header_key": HEADER_KEY,
             "allow_loopback": true,
+            "tcp": { "header_key": HEADER_KEY },
         }]);
     }
     if tcp_mux {
         value["tcp_mux_server"] = serde_json::json!([{
             "listen_addr": "127.0.0.1:0",
-            "header_key": HEADER_KEY,
             "allow_loopback": true,
+            "tcp_mux": { "header_key": HEADER_KEY },
         }]);
     }
     if udp {
         value["udp_server"] = serde_json::json!([{
             "listen_addr": "127.0.0.1:0",
-            "header_key": HEADER_KEY,
             "allow_loopback": true,
+            "udp": { "header_key": HEADER_KEY },
         }]);
     }
     serde_json::from_value(value).expect("the scripted proxy-server config must deserialize")
@@ -161,13 +161,13 @@ fn reverse_tunnel_config(tcp_responder: bool, rtp_responder: bool) -> ReverseTun
     if tcp_responder {
         responder.push(serde_json::json!({
             "listen_addr": "tcp://127.0.0.1:0",
-            "header_key": HEADER_KEY,
+            "tcp": { "header_key": HEADER_KEY },
         }));
     }
     if rtp_responder {
         responder.push(serde_json::json!({
             "listen_addr": "rtpmux://127.0.0.1:0",
-            "header_key": HEADER_KEY,
+            "rtp_mux": { "header_key": HEADER_KEY },
         }));
     }
     serde_json::from_value(serde_json::json!({ "responder": responder }))

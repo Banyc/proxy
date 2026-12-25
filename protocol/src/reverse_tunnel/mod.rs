@@ -22,7 +22,8 @@ pub use initiator::{
 };
 pub use loading::{
     BuildError, PreparedReverseTunnel, ReverseTunnelConfig, ReverseTunnelInitiatorConfig,
-    ReverseTunnelLoader, ReverseTunnelLoaderSnapshot, ReverseTunnelResponderConfig, prepare,
+    ReverseTunnelInitiatorProtocol, ReverseTunnelLoader, ReverseTunnelLoaderSnapshot,
+    ReverseTunnelResponderConfig, ReverseTunnelResponderProtocol, prepare,
 };
 pub use responder::{
     ReverseTunnelResponderHandler, RtpReverseTunnelResponder, RtpReverseTunnelResponderBuilder,

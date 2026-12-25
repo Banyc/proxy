@@ -3,10 +3,7 @@ use common::{
     proxy_runtime::{
         conn_handler::{
             ListenerBindError,
-            stream::{
-                StreamProxyConnHandlerBuilder, StreamProxyConnHandlerConfig,
-                StreamProxyServerBuildError,
-            },
+            stream::{StreamProxyConnHandlerBuilder, StreamProxyServerBuildError},
         },
         context::{Runtime, UdpRuntime},
     },
@@ -26,8 +23,9 @@ pub use connector::RtpMuxConnector;
 pub use server::{RtpMuxServer, ServeError};
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RtpMuxProxyServerConfig {
-    pub listen_addr: Arc<str>,
+pub struct RtpMuxListenerProtocolConfig {
+    pub header_key: tokio_chacha20::config::ConfigBuilder,
+    pub payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
     /// The bulk lane's listen address. When absent it is the interactive
     /// address's port plus one (rtp_mux's adjacent-pair derivation).
     #[serde(default)]
@@ -37,8 +35,16 @@ pub struct RtpMuxProxyServerConfig {
     /// 24-byte nonces.
     #[serde(default)]
     pub zero_nonce_prefix: bool,
-    #[serde(flatten)]
-    pub inner: StreamProxyConnHandlerConfig,
+}
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RtpMuxProxyServerConfig {
+    pub listen_addr: Arc<str>,
+    #[serde(default)]
+    pub allow_loopback: bool,
+    #[serde(default)]
+    pub speed_limit: Option<f64>,
+    pub rtp_mux: RtpMuxListenerProtocolConfig,
 }
 impl RtpMuxProxyServerConfig {
     pub fn into_builder(
@@ -47,11 +53,20 @@ impl RtpMuxProxyServerConfig {
         cc_link: Option<rtp::cc::CcSignalHub>,
     ) -> RtpMuxProxyServerBuilder {
         let listen_addr = Arc::clone(&self.listen_addr);
-        let inner = self.inner.into_builder(runtime.stream, listen_addr);
+        let zero_nonce_prefix = self.rtp_mux.zero_nonce_prefix;
+        let bulk_listen_addr = self.rtp_mux.bulk_listen_addr;
+        let inner = StreamProxyConnHandlerBuilder::from_parts(
+            self.rtp_mux.header_key,
+            self.rtp_mux.payload_key,
+            self.allow_loopback,
+            self.speed_limit,
+            runtime.stream,
+            listen_addr,
+        );
         RtpMuxProxyServerBuilder {
             listen_addr: self.listen_addr,
-            bulk_listen_addr: self.bulk_listen_addr,
-            zero_nonce_prefix: self.zero_nonce_prefix,
+            bulk_listen_addr,
+            zero_nonce_prefix,
             inner,
             udp_context: runtime.udp,
             cc_link,
@@ -164,22 +179,28 @@ mod tests {
 
     #[test]
     fn server_config_rejects_removed_fec_option() {
-        let error = serde_json::from_str::<RtpMuxProxyServerConfig>(r#"{ "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8", "payload_key": null, "fec": true }"#)
-            .unwrap_err();
+        let error = serde_json::from_str::<RtpMuxProxyServerConfig>(
+            r#"{ "listen_addr": "127.0.0.1:7000", "rtp_mux": { "header_key": "aGVsbG8", "fec": true } }"#,
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("fec"), "{error}");
     }
 
     #[test]
-    fn server_config_accepts_opt_in_zero_nonce_prefix() {
+    fn server_config_accepts_opt_in_zero_nonce_prefix_and_rejects_flat_keys() {
         let default = serde_json::from_str::<RtpMuxProxyServerConfig>(
-            r#"{ "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8" }"#,
+            r#"{ "listen_addr": "127.0.0.1:7000", "rtp_mux": { "header_key": "aGVsbG8" } }"#,
         )
         .unwrap();
-        assert!(!default.zero_nonce_prefix);
+        assert!(!default.rtp_mux.zero_nonce_prefix);
         let opted = serde_json::from_str::<RtpMuxProxyServerConfig>(
-            r#"{ "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8", "zero_nonce_prefix": true }"#,
+            r#"{ "listen_addr": "127.0.0.1:7000", "rtp_mux": { "header_key": "aGVsbG8", "zero_nonce_prefix": true } }"#,
         )
         .unwrap();
-        assert!(opted.zero_nonce_prefix);
+        assert!(opted.rtp_mux.zero_nonce_prefix);
+        let old_flat = serde_json::from_str::<RtpMuxProxyServerConfig>(
+            r#"{ "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8" }"#,
+        );
+        assert!(old_flat.is_err(), "flat listener keys must be rejected");
     }
 }

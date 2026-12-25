@@ -339,15 +339,13 @@ mod tests {
     fn named_chain(weight: usize, name: &str) -> WeightedRouteChain {
         WeightedRouteChain {
             weight,
-            chain: Arc::from([HopConfig {
-                name: Some(name.into()),
-                address: "tcp://127.0.0.1:1".parse().unwrap(),
-                header_crypto: tokio_chacha20::config::Config::new(
-                    [7; tokio_chacha20::KEY_BYTES].into(),
-                ),
-                payload_crypto: None,
-                zero_nonce_prefix: false,
-            }]),
+            chain: Arc::from([HopConfig::new(
+                Some(name.into()),
+                "tcp://127.0.0.1:1".parse().unwrap(),
+                tokio_chacha20::config::Config::new([7; tokio_chacha20::KEY_BYTES].into()),
+                None,
+            )
+            .unwrap()]),
         }
     }
     #[test]

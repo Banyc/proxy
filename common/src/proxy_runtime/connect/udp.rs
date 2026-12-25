@@ -1,6 +1,5 @@
 use crate::{
-    addr::any_addr,
-    connect::ConnectorConfigReader,
+    connect::ConnectorBindReader,
     error::AnyError,
     proxy_runtime::{
         addr::RouteAddr,
@@ -254,7 +253,7 @@ impl Drop for NamedUdpRegistration {
 
 #[derive(Debug, Clone)]
 pub struct UdpConnector {
-    config: ConnectorConfigReader,
+    config: ConnectorBindReader,
     named: Arc<NamedUdpRegistry>,
     /// Per-protocol dialers that carry datagram flows over a multiplexed
     /// byte stream (`tcpmux`, `rtpmux`). Registered once at runtime build
@@ -262,7 +261,7 @@ pub struct UdpConnector {
     dialers: Arc<RwLock<UdpMuxDialerMap>>,
 }
 impl UdpConnector {
-    pub fn new(config: ConnectorConfigReader) -> Self {
+    pub fn new(config: ConnectorBindReader) -> Self {
         Self {
             config,
             named: Arc::new(NamedUdpRegistry::new()),
@@ -273,13 +272,7 @@ impl UdpConnector {
         self.dialers.write().unwrap().insert(protocol, dialer);
     }
     pub async fn connect(&self, addr: SocketAddr) -> io::Result<UdpSocket> {
-        let bind = self
-            .config
-            .current()
-            .bind
-            .get_matched(&addr.ip())
-            .map(|ip| SocketAddr::new(ip, 0))
-            .unwrap_or_else(|| any_addr(&addr.ip()));
+        let bind = self.config.bind_addr_for(addr);
         let socket = UdpSocket::bind(bind).await?;
         socket.connect(addr).await?;
         Ok(socket)

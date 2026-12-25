@@ -167,7 +167,7 @@ impl UdpProxyClient {
                 });
                 UdpRequestLayer {
                     header: RegeneratingHeader::new(regenerate, VALIDATOR_UDP_HDR_TTL),
-                    payload_crypto: proxy.payload_crypto.clone(),
+                    payload_crypto: proxy.payload_crypto().cloned(),
                 }
             })
             .collect();
@@ -422,7 +422,7 @@ impl UdpProxyClientReadHalf {
                     &self.transform_buf[start..end]
                 };
                 let mut reader = io::Cursor::new(packet);
-                let response = read_header(&mut reader, *node.header_crypto.key(), &validator)?;
+                let response = read_header(&mut reader, *node.header_crypto().key(), &validator)?;
                 (response, usize::try_from(reader.position()).unwrap())
             };
             if let Err(err) = resp.result {
@@ -433,7 +433,7 @@ impl UdpProxyClientReadHalf {
                 });
             }
             start += consumed;
-            if let Some(payload_crypto) = &node.payload_crypto {
+            if let Some(payload_crypto) = node.payload_crypto() {
                 if in_read_buf {
                     self.transform_buf.resize(PACKET_BUFFER_LENGTH, 0);
                     let decrypted = decrypt_packet_payload(
@@ -684,7 +684,7 @@ pub async fn probe_rtt(
     let mut transform_buf = vec![0; PACKET_BUFFER_LENGTH];
     for (index, ((header, header_crypto), proxy)) in pairs.iter().zip(proxies).enumerate().rev() {
         if index + 1 < proxies.len()
-            && let Some(payload_crypto) = &proxy.payload_crypto
+            && let Some(payload_crypto) = proxy.payload_crypto()
         {
             transform_buf.resize(PACKET_BUFFER_LENGTH, 0);
             let encrypted = encrypt_packet_payload(&packet, &mut transform_buf, payload_crypto)?;
@@ -728,7 +728,8 @@ pub async fn probe_rtt(
         trace!(%node, "Reading response");
         let validator = ValidatorRef::Time(&context.time_validator);
         let mut reader = io::Cursor::new(&packet);
-        let resp: RouteResponse = read_header(&mut reader, *node.header_crypto.key(), &validator)?;
+        let resp: RouteResponse =
+            read_header(&mut reader, *node.header_crypto().key(), &validator)?;
         if let Err(err) = resp.result {
             warn!(?err, %node, "Upstream responded with an error");
             return Err(TraceError::Response {
@@ -739,7 +740,7 @@ pub async fn probe_rtt(
         let consumed = usize::try_from(reader.position()).unwrap();
         let remaining = &packet[consumed..];
         if index + 1 < proxies.len()
-            && let Some(payload_crypto) = &node.payload_crypto
+            && let Some(payload_crypto) = node.payload_crypto()
         {
             transform_buf.resize(PACKET_BUFFER_LENGTH, 0);
             let decrypted = decrypt_packet_payload(remaining, &mut transform_buf, payload_crypto)?;
@@ -853,13 +854,13 @@ mod tests {
         let (upstream_read, upstream_write) = connection.into_split();
 
         let crypto = tokio_chacha20::config::Config::new([7; tokio_chacha20::KEY_BYTES].into());
-        let node = crate::route::HopConfig {
-            name: None,
-            address: RouteAddr::udp("127.0.0.1:9".parse::<SocketAddr>().unwrap().into()),
-            header_crypto: crypto.clone(),
-            payload_crypto: None,
-            zero_nonce_prefix: false,
-        };
+        let node = crate::route::HopConfig::new(
+            None,
+            RouteAddr::udp("127.0.0.1:9".parse::<SocketAddr>().unwrap().into()),
+            crypto.clone(),
+            None,
+        )
+        .unwrap();
         let proxies: Arc<RouteChain> = Arc::new([node]);
         let layer_crypto = crypto.clone();
         let layer = UdpRequestLayer {
@@ -1142,13 +1143,13 @@ mod tests {
         let local_addr = connection.local_addr();
         let peer_addr = connection.peer_addr();
         let (upstream_read, _upstream_write) = connection.into_split();
-        let node = crate::route::HopConfig {
-            name: None,
-            address: RouteAddr::udp("127.0.0.1:9".parse::<SocketAddr>().unwrap().into()),
-            header_crypto: crypto,
-            payload_crypto: None,
-            zero_nonce_prefix: false,
-        };
+        let node = crate::route::HopConfig::new(
+            None,
+            RouteAddr::udp("127.0.0.1:9".parse::<SocketAddr>().unwrap().into()),
+            crypto,
+            None,
+        )
+        .unwrap();
         let proxies: Arc<RouteChain> = Arc::new([node]);
         let read = UdpProxyClientReadHalf::new(
             upstream_read,

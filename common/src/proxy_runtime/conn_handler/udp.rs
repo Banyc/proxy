@@ -761,7 +761,7 @@ mod tests {
         let udp_context = UdpRuntime {
             session_table: None,
             connector: Arc::new(UdpConnector::new(
-                connector_config_cell(ConnectorConfig::default()).0,
+                connector_config_cell(ConnectorConfig::default()).0.bind,
             )),
             time_validator: Arc::new(TimeValidator::new(VALIDATOR_UDP_WINDOW)),
             session_spawner,
