@@ -1,5 +1,6 @@
 use std::{collections::HashMap, io, sync::Arc};
 
+use crate::route::{Registries, RouteSelector, RouteSelectorBuilder};
 use async_speed_limit::Limiter;
 use common::{
     addr::{InternetAddr, InternetAddrStr},
@@ -11,9 +12,7 @@ use common::{
         context::UdpRuntime,
         relay::udp::{CopyBiError, CopyBidirectional, DownstreamParts, UpstreamParts},
     },
-    route::{
-        ProbeFutures, Registries, RouteSelector, RouteSelectorBuildError, RouteSelectorBuilder,
-    },
+    route::{ProbeFutures, RouteSelectorBuildError},
     udp_runtime::{
         Packet,
         server::{UdpPacketRoute, UdpServer, UdpServerHandleConn},
@@ -84,10 +83,6 @@ impl loading::Build for UdpAccessServerBuilder {
         let access = self.build_conn_handler()?;
         let server = access.build(listen_addr.as_ref()).await?;
         Ok(server)
-    }
-
-    fn key(&self) -> &Arc<str> {
-        &self.listen_addr
     }
 
     fn build_conn_handler(self) -> Result<Self::ConnHandler, Self::Err> {
@@ -184,9 +179,9 @@ impl UdpServerHandleConn for UdpAccessConnHandler {
     fn parse_packet_route(&self, _buf: &mut io::Cursor<&[u8]>) -> Option<UdpPacketRoute> {
         Some(UdpPacketRoute::Routed {
             flow_id: None,
-            upstream: Some(UpstreamAddr(common::proxy_runtime::addr::RouteAddr::udp(
-                self.destination.clone(),
-            ))),
+            upstream: Some(UpstreamAddr(
+                common::proxy_runtime::addr::RouteAddr::from_parts("udp", self.destination.clone()),
+            )),
         })
     }
 
@@ -249,8 +244,14 @@ mod tests {
             route,
             Some(UdpPacketRoute::Routed {
                 flow_id: None,
-                upstream: Some(UpstreamAddr(RouteAddr::udp(destination))),
+                upstream: Some(UpstreamAddr(RouteAddr::from_parts("udp", destination))),
             })
         );
+    }
+}
+
+impl loading::ReloadIdentity for UdpAccessServerBuilder {
+    fn reload_identity(&self) -> Arc<str> {
+        self.listen_addr.clone()
     }
 }

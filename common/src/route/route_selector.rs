@@ -15,7 +15,7 @@ use crate::{proxy_runtime::connect::stream::StreamConnectorTable, ttl_cell::TtlC
 
 use super::{
     DisplayChain, GaugedRouteChain, HopConfig, PROBE_ROUND_INTERVAL, ProbeFutures, ProbeRtt,
-    WeightedRouteChain, WeightedRouteChainBuildError, WeightedRouteChainBuilder,
+    RouteHop, WeightedRouteChain, WeightedRouteChainBuildError, WeightedRouteChainBuilder,
     chain_selection::{EligibilityGate, RttSlot, ScoredChain, chain_score, pick_weighted},
 };
 
@@ -23,8 +23,8 @@ use super::{
 /// its hop names (or addresses) with its [0,1] score at most two decimals
 /// (no trailing `.0`), instead of the bare chain index and full f64 Debug
 /// precision.
-struct ScoresLog<'a>(&'a [(usize, f64)], &'a [GaugedRouteChain]);
-impl fmt::Display for ScoresLog<'_> {
+struct ScoresLog<'a, H: RouteHop = HopConfig>(&'a [(usize, f64)], &'a [GaugedRouteChain<H>]);
+impl<H: RouteHop> fmt::Display for ScoresLog<'_, H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "[")?;
         for (i, (index, score)) in self.0.iter().enumerate() {
@@ -43,7 +43,7 @@ impl fmt::Display for ScoresLog<'_> {
         Ok(())
     }
 }
-impl fmt::Debug for ScoresLog<'_> {
+impl<H: RouteHop> fmt::Debug for ScoresLog<'_, H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
     }
@@ -52,16 +52,16 @@ impl fmt::Debug for ScoresLog<'_> {
 /// The merged-config registries plus runtime handles the route builders resolve
 /// their names against.
 #[derive(Clone)]
-pub struct Registries<'caller> {
-    pub conn: &'caller HashMap<Arc<str>, HopConfig>,
+pub struct Registries<'caller, H: RouteHop = HopConfig> {
+    pub conn: &'caller HashMap<Arc<str>, H>,
     pub matcher: &'caller Arc<HashMap<Arc<str>, crate::matcher::Matcher>>,
-    pub conn_selector: &'caller HashMap<Arc<str>, RouteSelector>,
-    pub tracer: &'caller Arc<dyn ProbeRtt + Send + Sync>,
+    pub conn_selector: &'caller HashMap<Arc<str>, RouteSelector<H>>,
+    pub tracer: &'caller Arc<dyn ProbeRtt<H> + Send + Sync>,
     pub connector_table: &'caller Arc<StreamConnectorTable>,
     pub cancellation: CancellationToken,
 }
 
-impl fmt::Debug for Registries<'_> {
+impl<H: RouteHop> fmt::Debug for Registries<'_, H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Registries")
             .field("conn", &self.conn)
@@ -75,20 +75,20 @@ impl fmt::Debug for Registries<'_> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RouteSelectorBuilder {
-    pub chains: Vec<WeightedRouteChainBuilder>,
+pub struct RouteSelectorBuilder<H: RouteHop = HopConfig> {
+    pub chains: Vec<WeightedRouteChainBuilder<H>>,
     #[serde(default, alias = "trace_rtt")]
     pub probe_rtt: bool,
     pub active_chains: Option<NonZeroUsize>,
     #[serde(default)]
     pub max_rtt_ratio: Option<f64>,
 }
-impl RouteSelectorBuilder {
+impl<H: RouteHop> RouteSelectorBuilder<H> {
     pub fn resolve(
         self,
-        registries: &Registries<'_>,
+        registries: &Registries<'_, H>,
         probes: &mut ProbeFutures,
-    ) -> Result<RouteSelector, RouteSelectorBuildError> {
+    ) -> Result<RouteSelector<H>, RouteSelectorBuildError> {
         let chains = self
             .chains
             .into_iter()
@@ -119,11 +119,11 @@ pub enum RouteSelectorBuildError {
 }
 
 #[derive(Debug, Clone)]
-pub enum RouteSelector {
+pub enum RouteSelector<H: RouteHop = HopConfig> {
     Empty,
-    Some(NonEmptyRouteSelector),
+    Some(NonEmptyRouteSelector<H>),
 }
-impl RouteSelector {
+impl<H: RouteHop> RouteSelector<H> {
     /// Build the selector.
     ///
     /// Probe futures are collected into the caller-owned [`ProbeFutures`]
@@ -132,8 +132,8 @@ impl RouteSelector {
     /// which is drained with `result.unwrap()` so probe panics propagate. A
     /// failed or abandoned prepare drops only unspawned futures.
     pub fn new(
-        chains: Vec<WeightedRouteChain>,
-        tracer: Option<Arc<dyn ProbeRtt + Send + Sync>>,
+        chains: Vec<WeightedRouteChain<H>>,
+        tracer: Option<Arc<dyn ProbeRtt<H> + Send + Sync>>,
         active_chains: Option<NonZeroUsize>,
         max_rtt_ratio: Option<f64>,
         cancellation: CancellationToken,
@@ -155,8 +155,8 @@ impl RouteSelector {
 }
 
 #[derive(Debug, Clone)]
-pub struct NonEmptyRouteSelector {
-    chains: Arc<[GaugedRouteChain]>,
+pub struct NonEmptyRouteSelector<H: RouteHop = HopConfig> {
+    chains: Arc<[GaugedRouteChain<H>]>,
     cum_weight: NonZeroUsize,
     score_store: Arc<RwLock<ScoreStore>>,
     active_chains: NonZeroUsize,
@@ -165,7 +165,7 @@ pub struct NonEmptyRouteSelector {
     /// tracer's [`ProbeRtt::probe_kind`] captured at build time.
     probe_kind: &'static str,
 }
-impl NonEmptyRouteSelector {
+impl<H: RouteHop> NonEmptyRouteSelector<H> {
     /// Build the selector.
     ///
     /// Each chain's probe supervision future is collected into the
@@ -173,8 +173,8 @@ impl NonEmptyRouteSelector {
     /// spawned; the futures are spawned into the server-owned `JoinSet` only
     /// at the commit boundary.
     pub fn new(
-        chains: Vec<WeightedRouteChain>,
-        tracer: Option<Arc<dyn ProbeRtt + Send + Sync>>,
+        chains: Vec<WeightedRouteChain<H>>,
+        tracer: Option<Arc<dyn ProbeRtt<H> + Send + Sync>>,
         active_chains: Option<NonZeroUsize>,
         max_rtt_ratio: Option<f64>,
         cancellation: CancellationToken,
@@ -219,7 +219,7 @@ impl NonEmptyRouteSelector {
         })
     }
 
-    pub fn choose_chain(&self) -> &WeightedRouteChain {
+    pub fn choose_chain(&self) -> &WeightedRouteChain<H> {
         if self.chains.len() == 1 {
             return self.chains[0].weighted();
         }

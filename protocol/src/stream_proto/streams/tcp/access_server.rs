@@ -1,5 +1,6 @@
 use std::{collections::HashMap, fmt, io, sync::Arc};
 
+use crate::route::{Registries, RouteSelector, RouteSelectorBuilder};
 use async_speed_limit::Limiter;
 use common::{
     config::SharableConfig,
@@ -11,9 +12,7 @@ use common::{
         log::stream::IoCopyFinished,
         relay::stream::{ConnContext, CopyBidirectional},
     },
-    route::{
-        ProbeFutures, Registries, RouteSelector, RouteSelectorBuildError, RouteSelectorBuilder,
-    },
+    route::{ProbeFutures, RouteSelectorBuildError},
     stream_runtime::{HasIoAddr, OwnedIoStream, StreamServerHandleConn},
 };
 use serde::{Deserialize, Serialize};
@@ -96,10 +95,6 @@ impl loading::Build for TcpAccessServerBuilder {
         let tcp_listener = tokio::net::TcpListener::bind(listen_addr.as_ref()).await?;
         let server = TcpServer::new(tcp_listener, access, session_spawner);
         Ok(server)
-    }
-
-    fn key(&self) -> &Arc<str> {
-        &self.listen_addr
     }
 
     fn build_conn_handler(self) -> Result<Self::ConnHandler, Self::Err> {
@@ -221,5 +216,11 @@ mod tests {
         let rendered = log.to_string();
         assert!(rendered.starts_with("2.0s,"), "{rendered}");
         assert!(rendered.ends_with(",dst:tcp://10.0.0.3:6000"), "{rendered}");
+    }
+}
+
+impl loading::ReloadIdentity for TcpAccessServerBuilder {
+    fn reload_identity(&self) -> Arc<str> {
+        self.listen_addr.clone()
     }
 }

@@ -1,5 +1,6 @@
 use std::{collections::HashMap, io, sync::Arc};
 
+use crate::route::{Registries, RouteSelector, RouteSelectorBuilder};
 use async_speed_limit::Limiter;
 use common::{
     config::SharableConfig,
@@ -10,9 +11,7 @@ use common::{
         context::UdpRuntime,
         relay::udp::{CopyBidirectional, DownstreamParts, UpstreamParts},
     },
-    route::{
-        ProbeFutures, Registries, RouteSelector, RouteSelectorBuildError, RouteSelectorBuilder,
-    },
+    route::{ProbeFutures, RouteSelectorBuildError},
     udp_runtime::{
         Packet,
         server::{UdpPacketRoute, UdpServer, UdpServerHandleConn},
@@ -84,10 +83,6 @@ impl loading::Build for Socks5ServerUdpAccessServerBuilder {
         Ok(server)
     }
 
-    fn key(&self) -> &Arc<str> {
-        &self.listen_addr
-    }
-
     fn build_conn_handler(self) -> Result<Self::ConnHandler, Self::Err> {
         Ok(Socks5ServerUdpAccessConnHandler::new(
             self.conn_selector,
@@ -133,14 +128,14 @@ impl Socks5ServerUdpAccessConnHandler {
             .ok_or(AccessProxyError::InvalidFlowKey)?;
         let upstream = UdpProxyClient::establish(
             chain,
-            flow.upstream.as_ref().unwrap().0.address.clone(),
+            flow.upstream.as_ref().unwrap().0.address().clone(),
             &self.udp_runtime,
         )
         .await?;
         let upstream_remote = upstream.remote_addr().clone();
         let (upstream_read, upstream_write) = upstream.into_split();
         let response_header = {
-            let destination = flow.upstream.as_ref().unwrap().0.address.clone();
+            let destination = flow.upstream.as_ref().unwrap().0.address().clone();
             move || {
                 let mut wtr = Vec::new();
                 let udp_request_header = UdpRequestHeader {
@@ -202,9 +197,12 @@ impl UdpServerHandleConn for Socks5ServerUdpAccessConnHandler {
 
         Some(UdpPacketRoute::Routed {
             flow_id: None,
-            upstream: Some(UpstreamAddr(common::proxy_runtime::addr::RouteAddr::udp(
-                request_header.destination,
-            ))),
+            upstream: Some(UpstreamAddr(
+                common::proxy_runtime::addr::RouteAddr::from_parts(
+                    "udp",
+                    request_header.destination,
+                ),
+            )),
         })
     }
 
@@ -216,5 +214,11 @@ impl UdpServerHandleConn for Socks5ServerUdpAccessConnHandler {
                 warn!(?e, "Failed to proxy");
             }
         }
+    }
+}
+
+impl loading::ReloadIdentity for Socks5ServerUdpAccessServerBuilder {
+    fn reload_identity(&self) -> Arc<str> {
+        self.listen_addr.clone()
     }
 }

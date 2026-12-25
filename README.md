@@ -28,10 +28,10 @@ Proxy may select TCP or RTP as the transport beneath mux, but transport-independ
 Config fields are owned by the protocol that consumes them; no protocol accepts another protocol's options.
 
 - `[connector]` carries only the shared dial `bind`; it has no protocol-specific settings.
-- Each `[stream.upstream]` / `[udp.upstream]` hop names one protocol block matching its address scheme: `tcp`, `tcp_mux`, `kcp`, `mptcp`, `rtp`, `rtp_mux`, `udp`, `revtun_tcp`, or `revtun_rtp`. The block owns `header_key`/`payload_key`; only `rtp` and `rtp_mux` accept `zero_nonce_prefix`, and only `rtp_mux` accepts `bulk_port` for a non-adjacent bulk destination port.
-- Each `[[proxy_server.*_server]]` listener owns a protocol block of the same name (`tcp`, `tcp_mux`, `udp`, `kcp`, `mptcp`, `rtp`, `rtp_mux`). The listener keeps shared `listen_addr`/`allow_loopback`/`speed_limit`; keys and protocol options (`rtp_mux.bulk_port`, `zero_nonce_prefix`) live inside the block.
-- Reverse-tunnel `responder` and `initiator` entries likewise carry `tcp` or `rtp_mux` blocks matching their address scheme; `rtp_mux` accepts `zero_nonce_prefix` and its own `bulk_port`.
-- The old flat keys (`header_key`/`payload_key` on the hop or listener, `rtp_mux_bulk_port` or `[connector.rtp_mux]` under `[connector]`, flat/bulk-address `bulk_listen_addr`/`zero_nonce_prefix` on listeners) are rejected. See `server/config.toml` for examples.
+- Each `[stream.upstream]` / `[udp.upstream]` hop names one protocol block matching its address scheme: `tcp`, `tcp_mux`, `kcp`, `mptcp`, `rtp`, `rtp_mux`, `udp`, `revtun_tcp`, or `revtun_rtp`. The block owns `header_key`/`payload_key`; only `rtp` and `rtp_mux` accept `zero_nonce_prefix`. An `rtp_mux` hop uses a host-only address (`rtpmux://host`) and requires explicit `ports = { interactive, bulk }`; ports are never written in the address.
+- Each `[[proxy_server.*_server]]` listener owns a protocol block of the same name (`tcp`, `tcp_mux`, `udp`, `kcp`, `mptcp`, `rtp`, `rtp_mux`). The listener keeps shared `allow_loopback`/`speed_limit`; stream listeners keep `listen_addr`, while an `rtp_mux` listener uses host-only `listen_host` plus `rtp_mux.ports = { interactive, bulk }`.
+- Reverse-tunnel `responder` and `initiator` entries likewise carry `tcp` or `rtp_mux` blocks matching their address scheme; an `rtp_mux` endpoint uses a host-only `rtpmux://host` address and explicit `rtp_mux.ports`.
+- Protocol-owned hop parsing, dial-parameter encoding, and address display live in each protocol module under `protocol/src`; `common` carries only the opaque `RouteAddr` identity, `RouteAddrParams`, and the generic `RouteHop` trait. The old flat keys (`header_key`/`payload_key` on the hop or listener, `rtp_mux_bulk_port`, `bulk_port`, `bulk_listen_addr`, `[connector.rtp_mux]`, or ports inside an `rtpmux` address) are rejected. See `server/config.toml` for examples.
 
 ## Named reverse tunnels
 

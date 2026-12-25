@@ -263,9 +263,10 @@ impl StreamProxyAcceptor {
             Some(addr) => addr,
             None => return Ok(None),
         };
+        let obfuscation = StreamObfuscation::new(Some(*self.crypto.key()), addr.params().clone());
         let (upstream, sock_addr) = connect_with_pool(
             &addr,
-            StreamObfuscation::new(Some(*self.crypto.key()), false),
+            obfuscation,
             &self.stream_context,
             self.allow_loopback,
             crate::STREAM_IO_TIMEOUT,

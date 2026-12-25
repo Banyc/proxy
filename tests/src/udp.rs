@@ -21,10 +21,11 @@ mod tests {
             connect::udp::UdpConnector,
             context::{Runtime, StreamRuntime, UdpRuntime},
         },
-        route::HopConfig,
         stream_runtime::pool::StreamConnPool,
         udp_runtime::PACKET_BUFFER_LENGTH,
     };
+    use protocol::route::HopConfig;
+    use protocol::stream_proto::streams::rtp_mux::RtpMuxPorts;
     use protocol::stream_proto::{
         connect::build_concrete_stream_connector_table,
         streams::{
@@ -70,6 +71,17 @@ mod tests {
         spawn_proxy_(scope, addr, false, false).await
     }
 
+    fn free_udp_port_pair() -> (u16, u16) {
+        let a = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let b = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let pa = a.local_addr().unwrap().port();
+        let pb = b.local_addr().unwrap().port();
+        assert_ne!(pa, pb);
+        drop(a);
+        drop(b);
+        (pa, pb)
+    }
+
     async fn spawn_proxy_(
         scope: &mut TestRuntimeScope,
         addr: &str,
@@ -92,9 +104,9 @@ mod tests {
                 loading::replace_conn_handler_channel();
             server.serve(set_conn_handler_rx).await
         });
-        HopConfig::new(
+        protocol::udp_proto::hop_config(
             None,
-            common::proxy_runtime::addr::RouteAddr::udp(proxy_addr.into()),
+            RouteAddr::from_parts("udp", proxy_addr.into()),
             crypto,
             payload_crypto,
         )
@@ -125,7 +137,7 @@ mod tests {
     }
 
     async fn read_response(
-        client: &mut UdpProxyClientReadHalf,
+        client: &mut UdpProxyClientReadHalf<HopConfig>,
         resp_msg: &[u8],
     ) -> Result<(), client::udp::RecvError> {
         let mut buf = [0; 1024];
@@ -374,7 +386,7 @@ mod tests {
                             RouteErrorKind::Loopback => {}
                             _ => panic!("Unexpected error: {err:?}"),
                         }
-                        assert_eq!(addr, proxy_1_config.address.address);
+                        assert_eq!(&addr, proxy_1_config.address.address());
                     }
                     _ => panic!("Unexpected error: {err:?}"),
                 }
@@ -421,7 +433,7 @@ mod tests {
                             matches!(err.kind, RouteErrorKind::Loopback),
                             "unexpected error: {err:?}"
                         );
-                        assert_eq!(addr, proxy_config.address.address);
+                        assert_eq!(&addr, proxy_config.address.address());
                     }
                     _ => panic!("unexpected error: {err:?}"),
                 }
@@ -464,7 +476,7 @@ mod tests {
                             matches!(err.kind, RouteErrorKind::Loopback),
                             "unexpected error: {err:?}"
                         );
-                        assert_eq!(addr, proxy_config.address.address);
+                        assert_eq!(&addr, proxy_config.address.address());
                     }
                     _ => panic!("unexpected error: {err:?}"),
                 }
@@ -488,7 +500,7 @@ mod tests {
         let req_msg = b"hello world";
         let resp_msg = b"goodbye world";
         let greet_addr = spawn_greet(&mut scope, "127.0.0.1:0", req_msg, resp_msg, 1).await;
-        let last_hop_addr = hop_3.address.address.clone();
+        let last_hop_addr = hop_3.address.address().clone();
         scope
             .run(async {
                 let client = tokio::time::timeout(
@@ -716,6 +728,7 @@ mod tests {
         };
         let session_spawner = runtime.session_spawner.clone();
         let (set_conn_handler_tx, set_conn_handler_rx) = loading::replace_conn_handler_channel();
+        let mut rtp_mux_ports = None;
         let proxy_addr = match protocol {
             "tcpmux" => {
                 let server = build_tcp_mux_proxy_server("127.0.0.1:0", handler, session_spawner)
@@ -729,9 +742,12 @@ mod tests {
                 addr
             }
             "rtpmux" => {
+                let (interactive_port, bulk_port) = free_udp_port_pair();
+                let ports = RtpMuxPorts::new(interactive_port, bulk_port).unwrap();
+                rtp_mux_ports = Some(ports);
                 let server = build_rtp_mux_proxy_server(
-                    "127.0.0.1:0",
-                    None,
+                    "127.0.0.1",
+                    ports,
                     false,
                     handler,
                     session_spawner,
@@ -748,16 +764,25 @@ mod tests {
             }
             other => panic!("unsupported mux protocol {other}"),
         };
-        HopConfig::new(
-            None,
-            RouteAddr {
-                address: proxy_addr.into(),
-                protocol: protocol.into(),
-            },
-            crypto,
-            payload_crypto,
-        )
-        .unwrap()
+        let address = RouteAddr::from_parts(protocol, proxy_addr.into());
+        match protocol {
+            "tcpmux" => protocol::stream_proto::streams::tcp_mux::hop_config(
+                None,
+                address,
+                crypto,
+                payload_crypto,
+            )
+            .unwrap(),
+            "rtpmux" => protocol::stream_proto::streams::rtp_mux::hop_config(
+                None,
+                address,
+                crypto,
+                payload_crypto,
+                rtp_mux_ports.unwrap(),
+            )
+            .unwrap(),
+            other => panic!("unsupported mux protocol {other}"),
+        }
     }
 
     async fn verify_udp_flows_over_mux_proxy(protocol: &str) {

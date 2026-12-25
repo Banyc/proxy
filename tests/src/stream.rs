@@ -2,6 +2,7 @@
 mod tests {
     use std::{
         io,
+        ops::Deref,
         sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},
@@ -23,12 +24,13 @@ mod tests {
             connect::udp::UdpConnector,
             context::StreamRuntime,
         },
-        route::{HopConfig, RouteSelector},
         stream_runtime::{
             IoConnection, StreamServerHandleConn,
             pool::{StreamConnPool, connect_with_pool},
         },
     };
+    use protocol::route::{HopConfig, RouteSelector};
+    use protocol::stream_proto::streams::rtp_mux::RtpMuxPorts;
     use protocol::stream_proto::{
         addr::ConcreteStreamType,
         connect::build_concrete_stream_connector_table,
@@ -121,6 +123,17 @@ mod tests {
         spawn_proxy_(scope, addr, ty, false, false).await
     }
 
+    fn free_udp_port_pair() -> (u16, u16) {
+        let a = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let b = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let pa = a.local_addr().unwrap().port();
+        let pb = b.local_addr().unwrap().port();
+        assert_ne!(pa, pb);
+        drop(a);
+        drop(b);
+        (pa, pb)
+    }
+
     async fn spawn_proxy_(
         scope: &mut TestRuntimeScope,
         addr: &Arc<str>,
@@ -143,6 +156,7 @@ mod tests {
             allow_loopback,
             SpeedLimit::UNLIMITED,
         );
+        let mut rtp_mux_ports = None;
         let proxy_addr = match ty {
             ConcreteStreamType::Tcp => {
                 let server = build_tcp_proxy_server(addr.as_ref(), proxy, session_spawner.clone())
@@ -219,9 +233,12 @@ mod tests {
                 proxy_addr
             }
             ConcreteStreamType::RtpMux => {
+                let (interactive_port, bulk_port) = free_udp_port_pair();
+                let ports = RtpMuxPorts::new(interactive_port, bulk_port).unwrap();
+                rtp_mux_ports = Some(ports);
                 let server = build_rtp_mux_proxy_server(
-                    addr.as_ref(),
-                    None,
+                    "127.0.0.1",
+                    ports,
                     false,
                     MuxProxyHandler {
                         stream: proxy,
@@ -242,16 +259,53 @@ mod tests {
                 proxy_addr
             }
         };
-        HopConfig::new(
-            None,
-            RouteAddr {
-                address: proxy_addr.into(),
-                protocol: ty.to_string().into(),
-            },
-            crypto,
-            payload_crypto,
-        )
-        .unwrap()
+        let address = RouteAddr::from_parts(ty.to_string(), proxy_addr.into());
+        match ty {
+            ConcreteStreamType::Tcp => protocol::stream_proto::streams::tcp::hop_config(
+                None,
+                address,
+                crypto,
+                payload_crypto,
+            )
+            .unwrap(),
+            ConcreteStreamType::TcpMux => protocol::stream_proto::streams::tcp_mux::hop_config(
+                None,
+                address,
+                crypto,
+                payload_crypto,
+            )
+            .unwrap(),
+            ConcreteStreamType::Kcp => protocol::stream_proto::streams::kcp::hop_config(
+                None,
+                address,
+                crypto,
+                payload_crypto,
+            )
+            .unwrap(),
+            ConcreteStreamType::Mptcp => protocol::stream_proto::streams::mptcp::hop_config(
+                None,
+                address,
+                crypto,
+                payload_crypto,
+            )
+            .unwrap(),
+            ConcreteStreamType::Rtp => protocol::stream_proto::streams::rtp::hop_config(
+                None,
+                address,
+                crypto,
+                payload_crypto,
+                false,
+            )
+            .unwrap(),
+            ConcreteStreamType::RtpMux => protocol::stream_proto::streams::rtp_mux::hop_config(
+                None,
+                address,
+                crypto,
+                payload_crypto,
+                rtp_mux_ports.unwrap(),
+            )
+            .unwrap(),
+        }
     }
 
     async fn spawn_greet(
@@ -297,10 +351,7 @@ mod tests {
                 result.unwrap();
             }
         });
-        RouteAddr {
-            address: greet_addr.into(),
-            protocol: ConcreteStreamType::Tcp.to_string().into(),
-        }
+        RouteAddr::from_parts(ConcreteStreamType::Tcp.to_string(), greet_addr.into())
     }
 
     async fn read_response<Stream>(stream: &mut Stream, resp_msg: &[u8]) -> io::Result<()>
@@ -331,12 +382,11 @@ mod tests {
             true,
             SpeedLimit::UNLIMITED,
         );
-        let bulk_probe = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        let bulk_port = bulk_probe.local_addr().unwrap().port();
-        drop(bulk_probe);
+        let (interactive_port, bulk_port) = free_udp_port_pair();
+        let ports = RtpMuxPorts::new(interactive_port, bulk_port).unwrap();
         let server = build_rtp_mux_proxy_server(
-            "127.0.0.1:0",
-            Some(bulk_port),
+            "127.0.0.1",
+            ports,
             false,
             MuxProxyHandler {
                 stream: proxy,
@@ -353,17 +403,13 @@ mod tests {
             let _set_conn_handler_tx = set_conn_handler_tx;
             server.serve(set_conn_handler_rx).await
         });
-        let hop = HopConfig::new(
+        let hop = protocol::stream_proto::streams::rtp_mux::hop_config(
             None,
-            RouteAddr {
-                address: proxy_addr.into(),
-                protocol: "rtpmux".into(),
-            },
+            RouteAddr::from_parts("rtpmux", proxy_addr.into()),
             crypto,
             None,
+            ports,
         )
-        .unwrap()
-        .with_rtp_mux_bulk_port(Some(bulk_port))
         .unwrap();
         let req_msg = b"bulk-port-request";
         let resp_msg = b"bulk-port-response";
@@ -492,10 +538,10 @@ mod tests {
         // A destination that echoes whatever it receives, asserting nothing:
         // a mismatched key delivers garbage, not the request.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let destination = RouteAddr {
-            address: listener.local_addr().unwrap().into(),
-            protocol: ConcreteStreamType::Tcp.to_string().into(),
-        };
+        let destination = RouteAddr::from_parts(
+            ConcreteStreamType::Tcp.to_string(),
+            listener.local_addr().unwrap().into(),
+        );
         scope.spawn_session(async move {
             let mut handlers = tokio::task::JoinSet::new();
             loop {
@@ -759,10 +805,8 @@ mod tests {
 
         let listener = TcpListener::bind("[::]:0").await.unwrap();
         let receiver_addr = listener.local_addr().unwrap();
-        let receiver_greet_addr = RouteAddr {
-            address: receiver_addr.into(),
-            protocol: ConcreteStreamType::Tcp.to_string().into(),
-        };
+        let receiver_greet_addr =
+            RouteAddr::from_parts(ConcreteStreamType::Tcp.to_string(), receiver_addr.into());
 
         scope.spawn_session(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
@@ -830,14 +874,14 @@ mod tests {
         let greet_addr = spawn_greet(&mut scope, "[::]:0", req_msg, resp_msg, 1).await;
         // The greet server listens on the unspecified address; its port on
         // loopback is the destination the last hop must refuse.
-        let loopback: RouteAddr = RouteAddr {
-            address: std::net::SocketAddr::new(
+        let loopback: RouteAddr = RouteAddr::from_parts(
+            ConcreteStreamType::Tcp.to_string(),
+            std::net::SocketAddr::new(
                 std::net::Ipv4Addr::LOCALHOST.into(),
-                greet_addr.address.port(),
+                greet_addr.address().port(),
             )
             .into(),
-            protocol: ConcreteStreamType::Tcp.to_string().into(),
-        };
+        );
         scope
             .run(async {
                 tokio::time::timeout(
@@ -866,8 +910,8 @@ mod tests {
             ConcreteStreamType::Tcp,
         )
         .await;
-        let proxy_sock_addr = match *proxy_config.address.address {
-            common::addr::InternetAddrKind::SocketAddr(addr) => addr,
+        let proxy_sock_addr = match proxy_config.address.address().deref() {
+            common::addr::InternetAddrKind::SocketAddr(addr) => *addr,
             ref other => panic!("unexpected proxy address {other:?}"),
         };
 
@@ -876,10 +920,10 @@ mod tests {
         // and as echoed bytes.
         let served = Arc::new(AtomicUsize::new(0));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let destination = RouteAddr {
-            address: listener.local_addr().unwrap().into(),
-            protocol: ConcreteStreamType::Tcp.to_string().into(),
-        };
+        let destination = RouteAddr::from_parts(
+            ConcreteStreamType::Tcp.to_string(),
+            listener.local_addr().unwrap().into(),
+        );
         let serving = Arc::clone(&served);
         scope.spawn_session(async move {
             // Serve connections concurrently: a relayed replay must be able to
@@ -1006,7 +1050,7 @@ mod tests {
             .run(async {
                 let ConnAndAddr { mut stream, .. } = tokio::time::timeout(
                     Duration::from_secs(30),
-                    establish(&[], greet_addr, &stream_context),
+                    establish::<HopConfig>(&[], greet_addr, &stream_context),
                 )
                 .await
                 .expect("timed out establishing the proxy session")
@@ -1081,17 +1125,17 @@ mod tests {
         let req_msg = b"hello world";
         let resp_msg = b"goodbye world";
         let greet_addr = spawn_greet(&mut scope, "127.0.0.1:0", req_msg, resp_msg, 1).await;
-        let greet_port = greet_addr.address.port();
-        let mapped: RouteAddr = RouteAddr {
-            address: std::net::SocketAddr::new(
+        let greet_port = greet_addr.address().port();
+        let mapped: RouteAddr = RouteAddr::from_parts(
+            ConcreteStreamType::Tcp.to_string(),
+            std::net::SocketAddr::new(
                 std::net::Ipv4Addr::new(127, 0, 0, 1)
                     .to_ipv6_mapped()
                     .into(),
                 greet_port,
             )
             .into(),
-            protocol: ConcreteStreamType::Tcp.to_string().into(),
-        };
+        );
         scope
             .run(async {
                 assert_refused(&stream_context, &[proxy_config], mapped).await;
@@ -1108,12 +1152,11 @@ mod tests {
         let req_msg = b"hello world";
         let resp_msg = b"goodbye world";
         let greet_addr = spawn_greet(&mut scope, "0.0.0.0:0", req_msg, resp_msg, 1).await;
-        let greet_port = greet_addr.address.port();
-        let unspecified: RouteAddr = RouteAddr {
-            address: std::net::SocketAddr::new(std::net::Ipv4Addr::UNSPECIFIED.into(), greet_port)
-                .into(),
-            protocol: ConcreteStreamType::Tcp.to_string().into(),
-        };
+        let greet_port = greet_addr.address().port();
+        let unspecified: RouteAddr = RouteAddr::from_parts(
+            ConcreteStreamType::Tcp.to_string(),
+            std::net::SocketAddr::new(std::net::Ipv4Addr::UNSPECIFIED.into(), greet_port).into(),
+        );
         scope
             .run(async {
                 assert_refused(&stream_context, &[proxy_config], unspecified).await;
@@ -1139,10 +1182,8 @@ mod tests {
         // independently.
         let listener = TcpListener::bind("[::]:0").await.unwrap();
         let echo_addr = listener.local_addr().unwrap();
-        let greet_addr = RouteAddr {
-            address: echo_addr.into(),
-            protocol: ConcreteStreamType::Tcp.to_string().into(),
-        };
+        let greet_addr =
+            RouteAddr::from_parts(ConcreteStreamType::Tcp.to_string(), echo_addr.into());
         scope.spawn_session(async move {
             let mut handlers = tokio::task::JoinSet::new();
             loop {
@@ -1350,10 +1391,7 @@ mod tests {
             server.serve(set_conn_handler_rx).await
         });
 
-        let proxy_route = RouteAddr {
-            address: proxy_addr.into(),
-            protocol: "tcpmux".into(),
-        };
+        let proxy_route = RouteAddr::from_parts("tcpmux", proxy_addr.into());
         let dial = || async {
             connect_with_pool(
                 &proxy_route,
@@ -1479,10 +1517,7 @@ mod tests {
         // Client route straight to the tcp_mux proxy (no relay headers: the
         // echo handler just echoes one byte). The tcp_mux connector keeps
         // the per-address mux session open between dials.
-        let proxy_route = RouteAddr {
-            address: proxy_addr.into(),
-            protocol: "tcpmux".into(),
-        };
+        let proxy_route = RouteAddr::from_parts("tcpmux", proxy_addr.into());
         let dial = || async {
             connect_with_pool(
                 &proxy_route,

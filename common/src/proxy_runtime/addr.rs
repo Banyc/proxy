@@ -5,90 +5,107 @@ use serde::{Deserialize, Serialize};
 
 use crate::addr::{InternetAddr, InternetAddrHostPort, ParseInternetAddrError};
 
-pub const REVERSE_TUNNEL_TCP_PROTOCOL: &str = "revtuntcp";
-pub const REVERSE_TUNNEL_RTP_PROTOCOL: &str = "revtunrtp";
-pub const MAX_REVERSE_TUNNEL_NAME_LEN: usize = 128;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ReverseTunnelTransport {
-    Tcp,
-    Rtp,
-}
-impl ReverseTunnelTransport {
-    pub fn from_protocol(protocol: &str) -> Option<Self> {
-        match protocol {
-            REVERSE_TUNNEL_TCP_PROTOCOL => Some(Self::Tcp),
-            REVERSE_TUNNEL_RTP_PROTOCOL => Some(Self::Rtp),
-            _ => None,
-        }
+/// Opaque, protocol-owned route parameters. Common routing treats these as
+/// part of the route identity and carries them on the wire; the protocol that
+/// owns the route encodes and decodes them.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+pub struct RouteAddrParams(Vec<u8>);
+impl RouteAddrParams {
+    pub fn empty() -> Self {
+        Self(Vec::new())
     }
-    pub fn protocol(self) -> &'static str {
-        match self {
-            Self::Tcp => REVERSE_TUNNEL_TCP_PROTOCOL,
-            Self::Rtp => REVERSE_TUNNEL_RTP_PROTOCOL,
-        }
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize, Serialize)]
+/// Whether a route names a directly dialable endpoint or a registered reverse
+/// tunnel. This is a genuine routing selector, not an optional field.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RouteAddrKind {
+    Direct,
+    ReverseTunnel(Arc<str>),
+}
+
+/// A protocol-agnostic route address. The protocol owns the address syntax,
+/// display text, and any protocol-specific parameters; common routing only
+/// carries the result as part of the route identity.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RouteAddr {
-    pub address: InternetAddr,
-    pub protocol: Arc<str>,
+    protocol: Arc<str>,
+    address: InternetAddr,
+    params: RouteAddrParams,
+    display: Arc<str>,
+    kind: RouteAddrKind,
 }
 impl Display for RouteAddr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some((_, name)) = self.reverse_tunnel() {
-            return write!(f, "{}://{name}", self.protocol);
-        }
-        write!(f, "{}://{}", self.protocol, self.address)
+        write!(f, "{}", self.display)
     }
 }
 impl RouteAddr {
-    pub fn udp(address: InternetAddr) -> Self {
+    pub fn new(
+        protocol: impl Into<Arc<str>>,
+        address: InternetAddr,
+        params: RouteAddrParams,
+        display: impl Into<Arc<str>>,
+        kind: RouteAddrKind,
+    ) -> Self {
         Self {
+            protocol: protocol.into(),
             address,
-            protocol: Arc::from("udp"),
+            params,
+            display: display.into(),
+            kind,
         }
     }
-    pub fn reverse_tunnel(&self) -> Option<(ReverseTunnelTransport, &str)> {
-        let transport = ReverseTunnelTransport::from_protocol(&self.protocol)?;
-        let crate::addr::InternetAddrKind::DomainName { addr, port: 0 } = &*self.address else {
-            return None;
-        };
-        Some((transport, addr))
+    pub fn from_parts(protocol: impl Into<Arc<str>>, address: InternetAddr) -> Self {
+        let protocol = protocol.into();
+        let display: Arc<str> = format!("{protocol}://{address}").into();
+        Self {
+            protocol,
+            address,
+            params: RouteAddrParams::empty(),
+            display,
+            kind: RouteAddrKind::Direct,
+        }
+    }
+    pub fn protocol(&self) -> &str {
+        &self.protocol
+    }
+    pub fn address(&self) -> &InternetAddr {
+        &self.address
+    }
+    pub fn params(&self) -> &RouteAddrParams {
+        &self.params
+    }
+    pub fn display(&self) -> &str {
+        &self.display
+    }
+    pub fn kind(&self) -> &RouteAddrKind {
+        &self.kind
+    }
+    pub fn reverse_tunnel_name(&self) -> Option<&str> {
+        match &self.kind {
+            RouteAddrKind::Direct => None,
+            RouteAddrKind::ReverseTunnel(name) => Some(name),
+        }
     }
 }
 impl FromStr for RouteAddr {
     type Err = ParseInternetAddrError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if let Some((protocol, address)) = s.split_once("://") {
-            if ReverseTunnelTransport::from_protocol(protocol).is_some() {
-                validate_reverse_tunnel_name(address)?;
-                return Ok(RouteAddr {
-                    protocol: protocol.into(),
-                    address: InternetAddr::from_host_and_port(address, 0)?,
-                });
-            }
-            return Ok(RouteAddr {
-                protocol: protocol.into(),
-                address: address.parse()?,
-            });
-        }
-        Ok(RouteAddr::udp(s.parse()?))
+        let (protocol, address) = s.split_once("://").unwrap_or(("udp", s));
+        let address = address.parse()?;
+        Ok(Self::from_parts(protocol, address))
     }
-}
-
-pub fn validate_reverse_tunnel_name(name: &str) -> Result<(), ParseInternetAddrError> {
-    if name.is_empty()
-        || name.len() > MAX_REVERSE_TUNNEL_NAME_LEN
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    {
-        return Err(ParseInternetAddrError);
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, HdvSerde)]
@@ -98,8 +115,8 @@ pub struct RouteAddrHdv {
 }
 impl From<&RouteAddr> for RouteAddrHdv {
     fn from(value: &RouteAddr) -> Self {
-        let addr = (&value.address).into();
-        let ty = value.protocol.to_string().into();
+        let addr = value.address().into();
+        let ty = value.protocol().to_string().into();
         Self { addr, ty }
     }
 }
@@ -153,61 +170,8 @@ mod tests {
         let addr: RouteAddr = "tcp://0.0.0.0:0".parse().unwrap();
         assert_eq!(
             addr,
-            RouteAddr {
-                address: "0.0.0.0:0".parse::<SocketAddr>().unwrap().into(),
-                protocol: "tcp".to_string().into(),
-            }
+            RouteAddr::from_parts("tcp", "0.0.0.0:0".parse::<SocketAddr>().unwrap().into())
         );
-    }
-
-    #[test]
-    fn reverse_tunnel_names_round_trip_without_a_fake_port() {
-        for address in ["revtuntcp://private-a", "revtunrtp://private.a_1"] {
-            let parsed: RouteAddr = address.parse().unwrap();
-            assert_eq!(parsed.to_string(), address);
-            assert_eq!(parsed.address.port(), 0);
-            assert_eq!(parsed.reverse_tunnel().unwrap().1, &address[12..]);
-        }
-    }
-
-    #[test]
-    fn invalid_reverse_tunnel_names_are_rejected() {
-        for address in [
-            "revtuntcp://",
-            "revtuntcp://name:1",
-            "revtuntcp://name/path",
-            "revtunrtp://white space",
-        ] {
-            assert!(address.parse::<RouteAddr>().is_err(), "{address}");
-        }
-        let too_long = format!(
-            "revtuntcp://{}",
-            "a".repeat(MAX_REVERSE_TUNNEL_NAME_LEN + 1)
-        );
-        assert!(too_long.parse::<RouteAddr>().is_err());
-    }
-
-    #[test]
-    fn a_reverse_tunnel_name_at_the_length_limit_is_accepted() {
-        let at_limit = format!("revtuntcp://{}", "a".repeat(MAX_REVERSE_TUNNEL_NAME_LEN));
-        let parsed: RouteAddr = at_limit.parse().unwrap();
-        assert_eq!(
-            parsed.reverse_tunnel().unwrap().1,
-            "a".repeat(MAX_REVERSE_TUNNEL_NAME_LEN)
-        );
-    }
-
-    #[test]
-    fn a_reverse_tunnel_protocol_with_a_real_port_is_not_a_reverse_tunnel() {
-        // Only the portless `host` form names a reverse tunnel. A
-        // programmatically-built RouteAddr that reuses the protocol tag on a
-        // real address must fall through to normal dialing instead of being
-        // routed to a tunnel by that name.
-        let addr = RouteAddr {
-            protocol: REVERSE_TUNNEL_TCP_PROTOCOL.into(),
-            address: InternetAddr::from_host_and_port("private-a", 443).unwrap(),
-        };
-        assert!(addr.reverse_tunnel().is_none());
     }
 
     #[test]
@@ -215,11 +179,28 @@ mod tests {
         let addr: RouteAddr = "127.0.0.1:1".parse().unwrap();
         assert_eq!(
             addr,
-            RouteAddr {
-                address: "127.0.0.1:1".parse::<SocketAddr>().unwrap().into(),
-                protocol: "udp".to_string().into(),
-            }
+            RouteAddr::from_parts("udp", "127.0.0.1:1".parse::<SocketAddr>().unwrap().into())
         );
+    }
+
+    #[test]
+    fn route_identity_includes_protocol_params() {
+        let address: InternetAddr = "127.0.0.1:4500".parse::<SocketAddr>().unwrap().into();
+        let first = RouteAddr::new(
+            "rtpmux",
+            address.clone(),
+            RouteAddrParams::from_bytes(vec![1, 2, 3]),
+            "rtpmux://127.0.0.1:4500/123",
+            RouteAddrKind::Direct,
+        );
+        let second = RouteAddr::new(
+            "rtpmux",
+            address,
+            RouteAddrParams::from_bytes(vec![1, 2, 4]),
+            "rtpmux://127.0.0.1:4500/124",
+            RouteAddrKind::Direct,
+        );
+        assert_ne!(first, second);
     }
 
     #[test]
@@ -227,10 +208,10 @@ mod tests {
         let s = "\"tcp://127.0.0.1:1\"";
         let v: RouteAddrStr = serde_json::from_str(s).unwrap();
         assert_eq!(
-            v.0.address.deref(),
+            v.0.address().deref(),
             &InternetAddrKind::SocketAddr("127.0.0.1:1".parse().unwrap())
         );
-        assert_eq!(v.0.protocol, "tcp".to_string().into());
+        assert_eq!(v.0.protocol(), "tcp");
         let new_s = serde_json::to_string(&v).unwrap();
         assert_eq!(s, new_s);
     }

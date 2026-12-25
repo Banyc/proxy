@@ -123,7 +123,7 @@ impl Display for StreamLog {
         let duration = self.timing.duration().as_secs_f64();
         let uplink_speed = self.bytes_uplink as f64 / duration;
         let downlink_speed = self.bytes_downlink as f64 / duration;
-        let upstream_addrs = match self.upstream_addr.address.deref() {
+        let upstream_addrs = match self.upstream_addr.address().deref() {
             InternetAddrKind::SocketAddr(_) => self.upstream_addr.to_string(),
             InternetAddrKind::DomainName { .. } => {
                 format!("{},{}", self.upstream_addr, self.upstream_sock_addr.ip())
@@ -149,7 +149,7 @@ impl Display for StreamLog {
 impl Display for StreamLogWithoutByteCounts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let duration = self.timing.duration().as_secs_f64();
-        let upstream_addrs = match self.upstream_addr.address.deref() {
+        let upstream_addrs = match self.upstream_addr.address().deref() {
             InternetAddrKind::SocketAddr(_) => self.upstream_addr.to_string(),
             InternetAddrKind::DomainName { .. } => {
                 format!("{},{}", self.upstream_addr, self.upstream_sock_addr.ip())
@@ -195,7 +195,7 @@ impl Display for IoCopyFinished {
         let duration = self.timing.duration().as_secs_f64();
         let uplink_speed = self.bytes_uplink as f64 / duration;
         let downlink_speed = self.bytes_downlink as f64 / duration;
-        let upstream_addrs = match self.upstream_addr.address.deref() {
+        let upstream_addrs = match self.upstream_addr.address().deref() {
             InternetAddrKind::SocketAddr(_) => self.upstream_addr.to_string(),
             InternetAddrKind::DomainName { .. } => {
                 format!("{},{}", self.upstream_addr, self.upstream_sock_addr.ip())
@@ -262,10 +262,10 @@ mod tests {
     }
 
     fn named_addr(host: &str, port: u16) -> RouteAddr {
-        RouteAddr {
-            address: InternetAddr::from_host_and_port(host, port).unwrap(),
-            protocol: Arc::from("tcp"),
-        }
+        RouteAddr::from_parts(
+            Arc::from("tcp"),
+            InternetAddr::from_host_and_port(host, port).unwrap(),
+        )
     }
 
     /// A socket upstream already carries the resolved ip; it must render as

@@ -46,7 +46,7 @@ where
     ) -> AnyResult
     where
         Server: Serve<ConnHandler = ConnHandler> + Send + 'static,
-        Builder: Build<ConnHandler = ConnHandler, Server = Server>,
+        Builder: Build<ConnHandler = ConnHandler, Server = Server> + ReloadIdentity,
     {
         let prepared = self.snapshot().prepare(builders).await?;
         self.commit(join_set, prepared)
@@ -138,9 +138,10 @@ fn commit_failure(failures: Vec<(Arc<str>, AnyError)>) -> Result<(), AnyError> {
 }
 
 /// The error a preparation reports when the configuration names one listener
-/// twice. The key is the listener's identity — for every config-driven
-/// listener it is the `listen_addr` string — so two entries for one key cannot
-/// both serve, and the message names the key that has to be dropped.
+/// twice. The key is the listener's [`ReloadIdentity`] — for example the
+/// `listen_addr`, or for a two-port listener its host and both ports — so two
+/// entries for one identity cannot both serve, and the message names the
+/// identity that has to be dropped.
 fn duplicate_key_error(key: &str) -> AnyError {
     format!("duplicate listener configuration key `{key}`").into()
 }
@@ -174,17 +175,19 @@ where
     ) -> Result<PreparedOps<ConnHandler>, AnyError>
     where
         Server: Serve<ConnHandler = ConnHandler> + Send + 'static,
-        Builder: Build<ConnHandler = ConnHandler, Server = Server>,
+        Builder: Build<ConnHandler = ConnHandler, Server = Server> + ReloadIdentity,
     {
         let mut keys = HashSet::with_capacity(builders.len());
+        let mut identities = Vec::with_capacity(builders.len());
         for builder in &builders {
-            if !keys.insert(builder.key().to_owned()) {
-                return Err(duplicate_key_error(builder.key()));
+            let identity = builder.reload_identity();
+            if !keys.insert(identity.clone()) {
+                return Err(duplicate_key_error(&identity));
             }
+            identities.push(identity);
         }
         let mut ops = Vec::with_capacity(builders.len());
-        for builder in builders {
-            let key = builder.key().to_owned();
+        for (builder, key) in builders.into_iter().zip(identities) {
             let live = self.handles.get(&key);
             if live.is_some_and(|h| h.is_closed()) {
                 // dead listener — treat as new so it is re-spawned below
@@ -254,6 +257,13 @@ pub enum PreparedOp<ConnHandler> {
 /// The business logic for the accepted connections
 pub trait HandleConn {}
 
+/// The reloader's uniqueness truth for one listener builder: two builders
+/// with the same identity name the same listener and cannot both serve in
+/// one generation; a later reload matches live handles by this identity.
+pub trait ReloadIdentity {
+    fn reload_identity(&self) -> Arc<str>;
+}
+
 /// A builder of a server and its hook
 pub trait Build {
     type ConnHandler: HandleConn;
@@ -261,7 +271,6 @@ pub trait Build {
     type Err: std::error::Error + Send + Sync + 'static;
     fn build_server(self) -> impl Future<Output = Result<Self::Server, Self::Err>> + Send;
     fn build_conn_handler(self) -> Result<Self::ConnHandler, Self::Err>;
-    fn key(&self) -> &Arc<str>;
 }
 
 /// A listener including the business logic for the accepted connections
@@ -416,6 +425,12 @@ mod tests {
         key: Arc<str>,
         spawns: Arc<AtomicUsize>,
     }
+    impl ReloadIdentity for DiesImmediatelyBuilder {
+        fn reload_identity(&self) -> Arc<str> {
+            self.key.clone()
+        }
+    }
+
     impl Build for DiesImmediatelyBuilder {
         type ConnHandler = NoopConnHandler;
         type Server = DiesImmediately;
@@ -426,9 +441,6 @@ mod tests {
         }
         fn build_conn_handler(self) -> Result<Self::ConnHandler, Self::Err> {
             Ok(NoopConnHandler)
-        }
-        fn key(&self) -> &Arc<str> {
-            &self.key
         }
     }
     #[tokio::test]
@@ -475,6 +487,12 @@ mod tests {
         struct FailingBuilder {
             key: Arc<str>,
         }
+        impl ReloadIdentity for FailingBuilder {
+            fn reload_identity(&self) -> Arc<str> {
+                self.key.clone()
+            }
+        }
+
         impl Build for FailingBuilder {
             type ConnHandler = NoopConnHandler;
             type Server = DiesImmediately;
@@ -484,9 +502,6 @@ mod tests {
             }
             fn build_conn_handler(self) -> Result<Self::ConnHandler, Self::Err> {
                 Ok(NoopConnHandler)
-            }
-            fn key(&self) -> &Arc<str> {
-                &self.key
             }
         }
         let prepared = loader
@@ -525,6 +540,12 @@ mod tests {
             key: Arc<str>,
             drop_rx: Arc<Mutex<Option<tokio::sync::oneshot::Receiver<()>>>>,
         }
+        impl ReloadIdentity for LingeringBuilder {
+            fn reload_identity(&self) -> Arc<str> {
+                self.key.clone()
+            }
+        }
+
         impl Build for LingeringBuilder {
             type ConnHandler = NoopConnHandler;
             type Server = Lingering;
@@ -536,9 +557,6 @@ mod tests {
             }
             fn build_conn_handler(self) -> Result<Self::ConnHandler, Self::Err> {
                 Ok(NoopConnHandler)
-            }
-            fn key(&self) -> &Arc<str> {
-                &self.key
             }
         }
         let (drop_tx, drop_rx) = tokio::sync::oneshot::channel::<()>();
@@ -610,6 +628,12 @@ mod tests {
             key: Arc<str>,
             stop: tokio::sync::oneshot::Receiver<()>,
         }
+        impl ReloadIdentity for UntilSignalledBuilder {
+            fn reload_identity(&self) -> Arc<str> {
+                self.key.clone()
+            }
+        }
+
         impl Build for UntilSignalledBuilder {
             type ConnHandler = NoopConnHandler;
             type Server = UntilSignalled;
@@ -619,9 +643,6 @@ mod tests {
             }
             fn build_conn_handler(self) -> Result<Self::ConnHandler, Self::Err> {
                 Ok(NoopConnHandler)
-            }
-            fn key(&self) -> &Arc<str> {
-                &self.key
             }
         }
         // Two live listeners: `watched` is still in the next configuration,
@@ -740,6 +761,12 @@ mod tests {
         stop: tokio::sync::oneshot::Receiver<()>,
         delivered: tokio::sync::mpsc::Sender<u8>,
     }
+    impl ReloadIdentity for RecordingBuilder {
+        fn reload_identity(&self) -> Arc<str> {
+            self.key.clone()
+        }
+    }
+
     impl Build for RecordingBuilder {
         type ConnHandler = TokenConnHandler;
         type Server = Recording;
@@ -752,9 +779,6 @@ mod tests {
         }
         fn build_conn_handler(self) -> Result<Self::ConnHandler, Self::Err> {
             Ok(TokenConnHandler(self.token))
-        }
-        fn key(&self) -> &Arc<str> {
-            &self.key
         }
     }
 
@@ -936,6 +960,12 @@ mod tests {
         token: u8,
         binds: Arc<std::sync::Mutex<Vec<std::net::SocketAddr>>>,
     }
+    impl ReloadIdentity for BindingBuilder {
+        fn reload_identity(&self) -> Arc<str> {
+            self.key.clone()
+        }
+    }
+
     impl Build for BindingBuilder {
         type ConnHandler = TokenConnHandler;
         type Server = BindingServer;
@@ -950,9 +980,6 @@ mod tests {
         }
         fn build_conn_handler(self) -> Result<Self::ConnHandler, Self::Err> {
             Ok(TokenConnHandler(self.token))
-        }
-        fn key(&self) -> &Arc<str> {
-            &self.key
         }
     }
 

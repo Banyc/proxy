@@ -1,5 +1,8 @@
 use std::{collections::HashMap, sync::Arc};
 
+use crate::route::{
+    HopConfig, Registries, RouteSelector, RouteSelectorBuilder, RouteTable, RouteTableBuilder,
+};
 use crate::{
     loading_commit::commit_failures,
     socks5::server::{
@@ -34,10 +37,7 @@ use common::{
         client::{stream::StreamTracer, udp::UdpTracer},
         context::Runtime,
     },
-    route::{
-        ProbeFutures, ProbeRtt, Registries, RouteSelector, RouteSelectorBuilder, RouteTable,
-        RouteTableBuilder,
-    },
+    route::{ProbeFutures, ProbeRtt},
 };
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -278,11 +278,11 @@ pub async fn prepare(
     loader: &AccessServerLoaderSnapshot,
     cancellation: CancellationToken,
     context: Runtime,
-    stream_conn: &HashMap<Arc<str>, common::route::HopConfig>,
-    udp_conn: &HashMap<Arc<str>, common::route::HopConfig>,
+    stream_conn: &HashMap<Arc<str>, HopConfig>,
+    udp_conn: &HashMap<Arc<str>, HopConfig>,
 ) -> Result<PreparedAccessServer, AnyError> {
     let matcher = Arc::new(config.matcher);
-    let stream_tracer: Arc<dyn ProbeRtt + Send + Sync> =
+    let stream_tracer: Arc<dyn ProbeRtt<HopConfig> + Send + Sync> =
         Arc::new(StreamTracer::new(context.stream.clone()));
     let mut stream_registries = Registries {
         conn: stream_conn,
@@ -306,7 +306,8 @@ pub async fn prepare(
         config.stream.route_table,
         &mut probe_futures,
     )?;
-    let udp_tracer: Arc<dyn ProbeRtt + Send + Sync> = Arc::new(UdpTracer::new(context.udp.clone()));
+    let udp_tracer: Arc<dyn ProbeRtt<HopConfig> + Send + Sync> =
+        Arc::new(UdpTracer::new(context.udp.clone()));
     let mut udp_registries = Registries {
         conn: udp_conn,
         matcher: &matcher,

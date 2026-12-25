@@ -9,7 +9,7 @@
 "tcpmux1" = { address = "tcpmux://proxy.example.org:82", tcp_mux = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
 "kcp1" = { address = "kcp://proxy.example.org:80", kcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
 "rtp1" = { address = "rtp://proxy.example.org:81", rtp = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
-"rtpmux1" = { address = "rtpmux://proxy.example.org:82", rtp_mux = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
+"rtpmux1" = { address = "rtpmux://proxy.example.org", rtp_mux = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk", ports = { interactive = 82, bulk = 83 } } }
 
 # Reverse tunnels register on the public responder and become chain hops here.
 # The virtual scheme matches the tunnel's physical transport (see
@@ -120,8 +120,8 @@ rtp = { header_key = "cHJveHktZXhhbXBsZS1rZXk", zero_nonce_prefix = false }
 # speed_limit = 1024.0 # 1.0 KiB/s
 
 [[proxy_server.rtp_mux_server]]
-listen_addr = "0.0.0.0:4500"
-rtp_mux = { header_key = "cHJveHktZXhhbXBsZS1rZXk", bulk_port = 123 }
+listen_host = "0.0.0.0"
+rtp_mux = { header_key = "cHJveHktZXhhbXBsZS1rZXk", ports = { interactive = 4500, bulk = 123 } }
 # allow_loopback = false
 # speed_limit = 1024.0 # 1.0 KiB/s
 
@@ -144,8 +144,8 @@ listen_addr = "tcp://0.0.0.0:7000"
 tcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk" }
 
 [[reverse_tunnel.responder]]
-listen_addr = "rtpmux://0.0.0.0:7100"
-rtp_mux = { header_key = "cHJveHktZXhhbXBsZS1rZXk", zero_nonce_prefix = false }
+listen_addr = "rtpmux://0.0.0.0"
+rtp_mux = { header_key = "cHJveHktZXhhbXBsZS1rZXk", zero_nonce_prefix = false, ports = { interactive = 7100, bulk = 7101 } }
 
 # Private side (the machine behind NAT) — dials out to the responder above:
 [[reverse_tunnel.initiator]]
@@ -156,5 +156,5 @@ tcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZ
 
 [[reverse_tunnel.initiator]]
 name = "private-b"
-responder_addr = "rtpmux://proxy.example.org:7100"
-rtp_mux = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk", zero_nonce_prefix = false }
+responder_addr = "rtpmux://proxy.example.org"
+rtp_mux = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk", zero_nonce_prefix = false, ports = { interactive = 7100, bulk = 7101 } }

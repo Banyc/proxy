@@ -74,10 +74,7 @@ async fn dispatch(
 ) -> HttpResult {
     let method = req.method().to_string();
     let uri = redacted_uri(req.uri());
-    let dst_route = RouteAddr {
-        address: dst_addr.clone(),
-        protocol: ConcreteStreamType::Tcp.to_string().into(),
-    };
+    let dst_route = RouteAddr::from_parts(ConcreteStreamType::Tcp.to_string(), dst_addr.clone());
     let action = ctx.route_table.action(&dst_addr);
     let Some(plan) = upstream::plan(dst_route.clone(), action) else {
         trace!(addr = ?dst_addr, "Blocked CONNECT");

@@ -104,7 +104,8 @@ mod tests {
         write_header(
             &mut buf,
             &RouteRequest {
-                upstream: Some(RouteAddr::udp(
+                upstream: Some(RouteAddr::from_parts(
+                    "udp",
                     "127.0.0.1:9"
                         .parse::<std::net::SocketAddr>()
                         .unwrap()

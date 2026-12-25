@@ -12,30 +12,22 @@ use std::{
 
 use async_trait::async_trait;
 
-use crate::{connect::ConnectorBindReader, stream_runtime::IoConnection};
+use crate::{
+    connect::ConnectorBindReader, proxy_runtime::addr::RouteAddrParams,
+    stream_runtime::IoConnection,
+};
 
-/// Per-connection transport policy for the rtp/rtpmux transports: the shared
-/// key (if obfuscated), whether writers opt into the eight-zero-byte nonce
-/// prefix, and for rtp_mux the per-hop bulk port override. Other transports
-/// ignore these fields.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Per-connection transport policy. Common carries the shared key and the
+/// protocol-owned route parameters; the protocol connector decodes the
+/// parameters it owns.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct StreamObfuscation {
     pub key: Option<[u8; 32]>,
-    pub zero_nonce_prefix: bool,
-    pub rtp_mux_bulk_port: Option<u16>,
+    pub route_params: RouteAddrParams,
 }
 impl StreamObfuscation {
-    pub const fn new(key: Option<[u8; 32]>, zero_nonce_prefix: bool) -> Self {
-        Self {
-            key,
-            zero_nonce_prefix,
-            rtp_mux_bulk_port: None,
-        }
-    }
-
-    pub const fn with_rtp_mux_bulk_port(mut self, bulk_port: Option<u16>) -> Self {
-        self.rtp_mux_bulk_port = bulk_port;
-        self
+    pub fn new(key: Option<[u8; 32]>, route_params: RouteAddrParams) -> Self {
+        Self { key, route_params }
     }
 }
 
@@ -220,7 +212,7 @@ impl StreamConnectorTable {
         let mut last_res = None;
         for addr in addrs {
             let res = self
-                .timed_connect(stream_type, addr, obfuscation, timeout)
+                .timed_connect(stream_type, addr, obfuscation.clone(), timeout)
                 .await;
             match res {
                 Ok(res) => {

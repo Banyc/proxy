@@ -283,22 +283,22 @@ impl UdpConnector {
         obfuscation: StreamObfuscation,
         timeout: Duration,
     ) -> io::Result<UdpConnection> {
-        if let Some((_, name)) = addr.reverse_tunnel() {
-            return tokio::time::timeout(timeout, self.named.connect(&addr.protocol, name))
+        if let Some(name) = addr.reverse_tunnel_name() {
+            return tokio::time::timeout(timeout, self.named.connect(addr.protocol(), name))
                 .await
                 .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "timed out"))?;
         }
         let dialer = {
             let dialers = self.dialers.read().unwrap();
-            dialers.get(&addr.protocol).cloned()
+            dialers.get(addr.protocol()).cloned()
         };
         if let Some(dialer) = dialer {
-            let sock_addr = *addr.address.to_socket_addrs().await?.first();
+            let sock_addr = *addr.address().to_socket_addrs().await?.first();
             return tokio::time::timeout(timeout, dialer.dial_udp(sock_addr, obfuscation))
                 .await
                 .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "timed out"))?;
         }
-        let sock_addr = *addr.address.to_socket_addrs().await?.first();
+        let sock_addr = *addr.address().to_socket_addrs().await?.first();
         self.connect(sock_addr).await.map(UdpConnection::socket)
     }
     pub fn register_named(

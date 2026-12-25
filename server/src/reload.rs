@@ -15,7 +15,6 @@ use common::{
     matcher::Matcher,
     notify::Subscription,
     proxy_runtime::{client::stream::StreamTracer, context::Runtime},
-    route::{Registries, RouteSelector},
     stream_runtime::pool::StreamConnPool,
 };
 // `ProbeRtt` is referenced only in the `dyn ProbeRtt` annotation of
@@ -28,6 +27,7 @@ use protocol::{
     access_server::{self, PreparedAccessServer},
     proxy_server::{self, PreparedProxyServer},
     reverse_tunnel::{self, PreparedReverseTunnel},
+    route::{HopConfig, Registries, RouteSelector},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -223,7 +223,7 @@ where
     let stream_conn = config.stream.upstream;
     let udp_conn = config.udp.upstream;
 
-    let stream_tracer: Arc<dyn ProbeRtt + Send + Sync> =
+    let stream_tracer: Arc<dyn ProbeRtt<HopConfig> + Send + Sync> =
         Arc::new(StreamTracer::new(runtime.stream.clone()));
     let empty_matcher: Arc<HashMap<Arc<str>, Matcher>> = Arc::new(HashMap::new());
     let empty_conn_selector: HashMap<Arc<str>, RouteSelector> = HashMap::new();

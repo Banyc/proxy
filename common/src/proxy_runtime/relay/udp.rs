@@ -109,7 +109,7 @@ where
                 end: None,
                 destination: None,
                 upstream_local,
-                upstream_remote: self.flow.upstream.as_ref().unwrap().0.address.clone(),
+                upstream_remote: self.flow.upstream.as_ref().unwrap().0.address().clone(),
                 downstream_remote: self.flow.downstream.0,
                 up_gauge: Mutex::new(up_handle),
                 dn_gauge: Mutex::new(dn_handle),
@@ -136,7 +136,7 @@ where
             let session = UdpSession {
                 start: SystemTime::now(),
                 end: None,
-                destination: Some(self.flow.upstream.as_ref().unwrap().0.address.clone()),
+                destination: Some(self.flow.upstream.as_ref().unwrap().0.address().clone()),
                 upstream_local,
                 upstream_remote,
                 downstream_remote: self.flow.downstream.0,
@@ -769,13 +769,13 @@ mod tests {
     fn flow() -> Flow {
         use crate::proxy_runtime::addr::RouteAddr;
         Flow {
-            upstream: Some(UpstreamAddr(RouteAddr {
-                address: "127.0.0.1:1"
+            upstream: Some(UpstreamAddr(RouteAddr::from_parts(
+                "udp",
+                "127.0.0.1:1"
                     .parse::<std::net::SocketAddr>()
                     .unwrap()
                     .into(),
-                protocol: "udp".into(),
-            })),
+            ))),
             downstream: DownstreamAddr("127.0.0.1:2".parse().unwrap()),
         }
     }

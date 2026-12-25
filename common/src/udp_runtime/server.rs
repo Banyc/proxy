@@ -339,7 +339,8 @@ mod tests {
     fn routed_and_compact_proxy_packets_share_a_conntrack_key() {
         let downstream = DownstreamAddr("127.0.0.1:4000".parse().unwrap());
         let flow_id = UdpFlowId::from_bytes([3; UDP_FLOW_ID_LEN]);
-        let upstream = Some(UpstreamAddr(RouteAddr::udp(
+        let upstream = Some(UpstreamAddr(RouteAddr::from_parts(
+            "udp",
             "127.0.0.1:9".parse::<SocketAddr>().unwrap().into(),
         )));
         let (routed_key, routed_metadata) = classify_flow(
@@ -360,10 +361,12 @@ mod tests {
     #[test]
     fn route_keyed_flows_keep_the_upstream_in_their_identity() {
         let downstream = DownstreamAddr("127.0.0.1:4000".parse().unwrap());
-        let a = Some(UpstreamAddr(RouteAddr::udp(
+        let a = Some(UpstreamAddr(RouteAddr::from_parts(
+            "udp",
             "127.0.0.1:9".parse::<SocketAddr>().unwrap().into(),
         )));
-        let b = Some(UpstreamAddr(RouteAddr::udp(
+        let b = Some(UpstreamAddr(RouteAddr::from_parts(
+            "udp",
             "127.0.0.1:10".parse::<SocketAddr>().unwrap().into(),
         )));
         let (key_a, metadata_a) = classify_flow(

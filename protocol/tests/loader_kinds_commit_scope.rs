@@ -156,6 +156,17 @@ fn proxy_config(tcp: bool, tcp_mux: bool, udp: bool) -> ProxyServerConfig {
     serde_json::from_value(value).expect("the scripted proxy-server config must deserialize")
 }
 
+fn free_udp_port_pair() -> (u16, u16) {
+    let a = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let b = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let pa = a.local_addr().unwrap().port();
+    let pb = b.local_addr().unwrap().port();
+    assert_ne!(pa, pb);
+    drop(a);
+    drop(b);
+    (pa, pb)
+}
+
 fn reverse_tunnel_config(tcp_responder: bool, rtp_responder: bool) -> ReverseTunnelConfig {
     let mut responder = Vec::new();
     if tcp_responder {
@@ -165,9 +176,13 @@ fn reverse_tunnel_config(tcp_responder: bool, rtp_responder: bool) -> ReverseTun
         }));
     }
     if rtp_responder {
+        let (interactive, bulk) = free_udp_port_pair();
         responder.push(serde_json::json!({
-            "listen_addr": "rtpmux://127.0.0.1:0",
-            "rtp_mux": { "header_key": HEADER_KEY },
+            "listen_addr": "rtpmux://127.0.0.1",
+            "rtp_mux": {
+                "header_key": HEADER_KEY,
+                "ports": { "interactive": interactive, "bulk": bulk },
+            },
         }));
     }
     serde_json::from_value(serde_json::json!({ "responder": responder }))

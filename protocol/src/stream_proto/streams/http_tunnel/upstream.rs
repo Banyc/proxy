@@ -15,11 +15,11 @@ use common::{
         addr::RouteAddr, client::stream::establish, context::StreamRuntime,
         relay::stream::ConnContext,
     },
-    route::{RouteAction, RouteSelector, RouteTable},
     stream_runtime::IoConnection,
     udp_runtime::UDP_FLOW_TIMEOUT,
 };
 
+use crate::route::{RouteAction, RouteSelector, RouteTable};
 use crate::stream_proto::streams::{
     http_tunnel::{HttpAccessConnContext, TunnelError},
     tcp::listener::TCP_STREAM_TYPE,
@@ -64,7 +64,7 @@ pub(super) async fn connect(plan: RoutePlan, router: &Router) -> Result<Upstream
     match plan {
         RoutePlan::Direct(dst_addr) => {
             let sock_addrs = dst_addr
-                .address
+                .address()
                 .to_socket_addrs()
                 .await
                 .map_err(TunnelError::Direct)?;

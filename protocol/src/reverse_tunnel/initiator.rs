@@ -4,6 +4,7 @@
 
 use std::{future::Future, io, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
 
+use super::{ReverseTunnelTransport, validate_reverse_tunnel_name};
 use ae::anti_replay::ValidatorRef;
 use common::{
     clock::{Clock, SystemClock},
@@ -11,7 +12,7 @@ use common::{
     header::codec::{timed_read_header_async, timed_write_header_async},
     loading,
     proxy_runtime::{
-        addr::{ReverseTunnelTransport, RouteAddr, validate_reverse_tunnel_name},
+        addr::RouteAddr,
         conn_handler::{SpeedLimit, stream::StreamProxyConnHandler, udp::UdpProxyConnHandler},
         context::{Runtime, StreamRuntime},
     },
@@ -211,7 +212,7 @@ async fn run_tcp_initiator(
 async fn run_rtp_initiator(
     handler: Arc<ReverseTunnelInitiatorHandler>,
 ) -> Result<(), ReverseTunnelSessionError> {
-    let sock_addrs = handler.responder_addr.address.to_socket_addrs().await?;
+    let sock_addrs = handler.responder_addr.address().to_socket_addrs().await?;
     let mut last_error = None;
     for addr in sock_addrs.iter().copied() {
         let connector_table = Arc::clone(&handler.stream_runtime.connector_table);
@@ -379,11 +380,11 @@ async fn connect_concrete(
     addr: &RouteAddr,
     runtime: &StreamRuntime,
 ) -> Result<(Box<dyn IoConnection>, SocketAddr), ReverseTunnelSessionError> {
-    let sock_addrs = addr.address.to_socket_addrs().await?;
+    let sock_addrs = addr.address().to_socket_addrs().await?;
     runtime
         .connector_table
         .timed_connect_any(
-            &addr.protocol,
+            addr.protocol(),
             sock_addrs.iter().copied(),
             common::proxy_runtime::connect::stream::StreamObfuscation::default(),
             common::STREAM_IO_TIMEOUT,
@@ -404,7 +405,7 @@ impl ReverseTunnelInitiatorBuilder {
         runtime: Runtime,
     ) -> Result<Self, BuildError> {
         validate_reverse_tunnel_name(&config.name).map_err(|_| BuildError::InvalidName)?;
-        let transport = initiator_transport(&config.responder_addr.0)?;
+        let transport = initiator_transport(&config.responder_addr)?;
         let key = Arc::from(format!("{}://{}", transport.protocol(), config.name));
         Ok(Self {
             key,
@@ -413,7 +414,7 @@ impl ReverseTunnelInitiatorBuilder {
         })
     }
     pub(crate) fn handler(self) -> Result<ReverseTunnelInitiatorHandler, BuildError> {
-        let transport = initiator_transport(&self.config.responder_addr.0)?;
+        let transport = initiator_transport(&self.config.responder_addr)?;
         let registration_crypto = self
             .config
             .protocol
@@ -440,7 +441,7 @@ impl ReverseTunnelInitiatorBuilder {
         ));
         Ok(ReverseTunnelInitiatorHandler {
             name: self.config.name,
-            responder_addr: self.config.responder_addr.0,
+            responder_addr: self.config.responder_addr,
             transport,
             registration_crypto,
             zero_nonce_prefix,
@@ -470,13 +471,10 @@ impl loading::Build for ReverseTunnelInitiatorBuilder {
     fn build_conn_handler(self) -> Result<Self::ConnHandler, Self::Err> {
         self.handler()
     }
-    fn key(&self) -> &Arc<str> {
-        &self.key
-    }
 }
 
 pub(crate) fn initiator_transport(addr: &RouteAddr) -> Result<ReverseTunnelTransport, BuildError> {
-    match addr.protocol.as_ref() {
+    match addr.protocol() {
         "tcp" => Ok(ReverseTunnelTransport::Tcp),
         "rtpmux" => Ok(ReverseTunnelTransport::Rtp),
         protocol => Err(BuildError::UnsupportedPhysicalTransport(protocol.into())),
@@ -528,5 +526,11 @@ mod tests {
         assert_eq!(seen[1], INITIAL_RECONNECT_DELAY * 2);
         assert_eq!(seen[2], INITIAL_RECONNECT_DELAY * 4);
         assert_eq!(*seen.last().unwrap(), MAX_RECONNECT_DELAY);
+    }
+}
+
+impl loading::ReloadIdentity for ReverseTunnelInitiatorBuilder {
+    fn reload_identity(&self) -> Arc<str> {
+        self.key.clone()
     }
 }

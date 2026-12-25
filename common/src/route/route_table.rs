@@ -9,44 +9,48 @@ use thiserror::Error;
 use crate::{addr::InternetAddr, config::SharableConfig, matcher::Matcher};
 
 use super::{
-    ProbeFutures, Registries, RouteSelector, RouteSelectorBuildError, RouteSelectorBuilder,
+    HopConfig, ProbeFutures, Registries, RouteHop, RouteSelector, RouteSelectorBuildError,
+    RouteSelectorBuilder,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[serde(transparent)]
-pub struct RouteTableBuilder {
+pub struct RouteTableBuilder<H: RouteHop = HopConfig> {
     #[serde(flatten)]
-    pub entries: Vec<RouteTableEntryBuilder>,
+    pub entries: Vec<RouteTableEntryBuilder<H>>,
 }
-impl RouteTableBuilder {
+impl<H: RouteHop> RouteTableBuilder<H> {
     pub fn resolve(
         self,
-        registries: &Registries<'_>,
+        registries: &Registries<'_, H>,
         probes: &mut ProbeFutures,
-    ) -> Result<RouteTable, RouteTableBuildError> {
+    ) -> Result<RouteTable<H>, RouteTableBuildError> {
         let mut built = vec![];
         for entry in self.entries {
             let e = entry.resolve(registries, probes)?;
             built.push(e);
         }
-        Ok(RouteTable::new(built, registries.matcher.clone()))
+        Ok(RouteTable::<H>::new(built, registries.matcher.clone()))
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct RouteTable {
-    entries: Vec<RouteTableEntry>,
+pub struct RouteTable<H: RouteHop = HopConfig> {
+    entries: Vec<RouteTableEntry<H>>,
     matchers: Arc<HashMap<Arc<str>, Matcher>>,
 }
-impl RouteTable {
-    const BLOCK_ACTION: RouteAction = RouteAction::Block;
+impl<H: RouteHop> RouteTable<H> {
+    const BLOCK_ACTION: RouteAction<H> = RouteAction::Block;
 
-    pub fn new(entries: Vec<RouteTableEntry>, matchers: Arc<HashMap<Arc<str>, Matcher>>) -> Self {
+    pub fn new(
+        entries: Vec<RouteTableEntry<H>>,
+        matchers: Arc<HashMap<Arc<str>, Matcher>>,
+    ) -> Self {
         Self { entries, matchers }
     }
 
-    pub fn action(&self, addr: &InternetAddr) -> &RouteAction {
+    pub fn action(&self, addr: &InternetAddr) -> &RouteAction<H> {
         let mut visited = HashSet::new();
         self.entries
             .iter()
@@ -66,16 +70,16 @@ impl RouteTable {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RouteTableEntryBuilder {
+pub struct RouteTableEntryBuilder<H: RouteHop = HopConfig> {
     matcher: SharableConfig<Matcher>,
-    action: RouteActionBuilder,
+    action: RouteActionBuilder<H>,
 }
-impl RouteTableEntryBuilder {
+impl<H: RouteHop> RouteTableEntryBuilder<H> {
     pub fn resolve(
         self,
-        registries: &Registries<'_>,
+        registries: &Registries<'_, H>,
         probes: &mut ProbeFutures,
-    ) -> Result<RouteTableEntry, RouteTableBuildError> {
+    ) -> Result<RouteTableEntry<H>, RouteTableBuildError> {
         let (name, matcher) = match self.matcher {
             SharableConfig::SharingKey(k) => (
                 Some(k.clone()),
@@ -93,13 +97,13 @@ impl RouteTableEntryBuilder {
 }
 
 #[derive(Debug, Clone)]
-pub struct RouteTableEntry {
+pub struct RouteTableEntry<H: RouteHop = HopConfig> {
     matcher_name: Option<Arc<str>>,
     matcher: Matcher,
-    action: RouteAction,
+    action: RouteAction<H>,
 }
-impl RouteTableEntry {
-    pub fn new(matcher_name: Option<Arc<str>>, matcher: Matcher, action: RouteAction) -> Self {
+impl<H: RouteHop> RouteTableEntry<H> {
+    pub fn new(matcher_name: Option<Arc<str>>, matcher: Matcher, action: RouteAction<H>) -> Self {
         Self {
             matcher_name,
             matcher,
@@ -113,7 +117,7 @@ impl RouteTableEntry {
     pub fn matcher(&self) -> &Matcher {
         &self.matcher
     }
-    pub fn action(&self) -> &RouteAction {
+    pub fn action(&self) -> &RouteAction<H> {
         &self.action
     }
 }
@@ -129,24 +133,24 @@ pub enum RouteActionTagBuilder {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[serde(untagged)]
-pub(crate) enum RouteActionSelector {
+pub(crate) enum RouteActionSelector<H: RouteHop = HopConfig> {
     Named { conn_selector: Arc<str> },
-    Sharable(SharableConfig<RouteSelectorBuilder>),
+    Sharable(SharableConfig<RouteSelectorBuilder<H>>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[serde(untagged)]
-pub(crate) enum RouteActionBuilder {
+pub(crate) enum RouteActionBuilder<H: RouteHop = HopConfig> {
     Tagged(RouteActionTagBuilder),
-    RouteSelector(RouteActionSelector),
+    RouteSelector(RouteActionSelector<H>),
 }
-impl RouteActionBuilder {
+impl<H: RouteHop> RouteActionBuilder<H> {
     pub fn resolve(
         self,
-        registries: &Registries<'_>,
+        registries: &Registries<'_, H>,
         probes: &mut ProbeFutures,
-    ) -> Result<RouteAction, RouteTableBuildError> {
+    ) -> Result<RouteAction<H>, RouteTableBuildError> {
         let action = match self {
             RouteActionBuilder::Tagged(RouteActionTagBuilder::Direct) => RouteAction::Direct,
             RouteActionBuilder::Tagged(RouteActionTagBuilder::Block) => RouteAction::Block,
@@ -193,10 +197,10 @@ fn forbid_reserved_selector_name(name: &Arc<str>) -> Result<(), RouteTableBuildE
 }
 
 #[derive(Debug, Clone)]
-pub enum RouteAction {
+pub enum RouteAction<H: RouteHop = HopConfig> {
     Direct,
     Block,
-    RouteSelector(Arc<RouteSelector>),
+    RouteSelector(Arc<RouteSelector<H>>),
 }
 
 #[derive(Debug, Error)]
@@ -242,7 +246,7 @@ mod tests {
 
     #[test]
     fn an_empty_table_blocks_everything() {
-        let table = RouteTable::new(vec![], Arc::new(HashMap::new()));
+        let table = RouteTable::<HopConfig>::new(vec![], Arc::new(HashMap::new()));
         assert!(matches!(
             table.action(&addr("1.2.3.4:80")),
             RouteAction::Block
@@ -259,7 +263,7 @@ mod tests {
 
     #[test]
     fn the_first_matching_entry_wins() {
-        let table = RouteTable::new(
+        let table = RouteTable::<HopConfig>::new(
             vec![
                 entry(matcher("{}"), RouteAction::Direct),
                 entry(matcher(r#"{"addr": "10.0.0.5"}"#), RouteAction::Block),
@@ -280,7 +284,7 @@ mod tests {
 
     #[test]
     fn a_non_matching_entry_falls_through_to_a_later_one() {
-        let table = RouteTable::new(
+        let table = RouteTable::<HopConfig>::new(
             vec![
                 entry(matcher(r#"{"port": 80}"#), RouteAction::Block),
                 entry(matcher("{}"), RouteAction::Direct),
@@ -299,7 +303,7 @@ mod tests {
 
     #[test]
     fn unmatched_traffic_is_blocked() {
-        let table = RouteTable::new(
+        let table = RouteTable::<HopConfig>::new(
             vec![entry(
                 matcher(r#"{"addr": "10.0.0.5"}"#),
                 RouteAction::Direct,
@@ -318,7 +322,7 @@ mod tests {
             Arc::from("lan"),
             matcher(r#"{"addr": {"start": "192.168.0.0", "end": "192.168.255.255"}}"#),
         )]));
-        let table = RouteTable::new(
+        let table = RouteTable::<HopConfig>::new(
             vec![RouteTableEntry::new(
                 None,
                 matcher(r#""lan""#),
@@ -339,7 +343,7 @@ mod tests {
     #[test]
     fn a_shared_matcher_name_is_only_consulted_once() {
         let matchers = Arc::new(HashMap::from([(Arc::from("direct"), matcher("{}"))]));
-        let table = RouteTable::new(
+        let table = RouteTable::<HopConfig>::new(
             vec![
                 RouteTableEntry::new(Some("direct".into()), matcher("{}"), RouteAction::Direct),
                 RouteTableEntry::new(Some("direct".into()), matcher("{}"), RouteAction::Block),
@@ -358,7 +362,7 @@ mod tests {
     fn a_matcher_referencing_itself_terminates() {
         let self_ref = matcher(r#""recur""#);
         let matchers = Arc::new(HashMap::from([(Arc::from("recur"), self_ref.clone())]));
-        let table = RouteTable::new(
+        let table = RouteTable::<HopConfig>::new(
             vec![RouteTableEntry::new(None, self_ref, RouteAction::Direct)],
             matchers,
         );
@@ -381,7 +385,7 @@ mod tests {
             &mut probes,
         )
         .unwrap();
-        let table = RouteTable::new(
+        let table = RouteTable::<HopConfig>::new(
             vec![RouteTableEntry::new(
                 None,
                 matcher("{}"),
@@ -402,7 +406,7 @@ mod tests {
     /// (or per entry) turns every session handshake into a heap event.
     #[test]
     fn a_route_lookup_on_inline_matchers_allocates_nothing() {
-        let table = RouteTable::new(
+        let table = RouteTable::<HopConfig>::new(
             (0..32)
                 .map(|_| entry(matcher("{}"), RouteAction::Block))
                 .collect(),
@@ -439,7 +443,7 @@ mod tests {
         ]));
         // Distinct names, so every entry needs its own cycle-guard insert if
         // consulted; entry 0 matches, so only name m0 is ever inserted.
-        let table = RouteTable::new(
+        let table = RouteTable::<HopConfig>::new(
             (0..32)
                 .map(|i| {
                     let name: Arc<str> = if i == 0 {

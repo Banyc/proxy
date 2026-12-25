@@ -1,6 +1,7 @@
 use std::{collections::HashMap, fmt, io, net::SocketAddr, sync::Arc};
 
 use super::auth::Users;
+use crate::route::{Registries, RouteAction, RouteSelector, RouteTable, RouteTableBuilder};
 use crate::stream_proto::{
     addr::ConcreteStreamType,
     streams::tcp::listener::{TCP_STREAM_TYPE, TcpServer},
@@ -18,10 +19,7 @@ use common::{
         log::stream::IoCopyFinished,
         relay::stream::{ConnContext, CopyBidirectional},
     },
-    route::{
-        ProbeFutures, Registries, RouteAction, RouteSelector, RouteTable, RouteTableBuildError,
-        RouteTableBuilder,
-    },
+    route::{ProbeFutures, RouteTableBuildError},
     stream_runtime::{HasIoAddr, IoConnection, OwnedIoStream, StreamServerHandleConn},
     udp_runtime::UDP_FLOW_TIMEOUT,
 };
@@ -124,10 +122,6 @@ impl loading::Build for Socks5ServerTcpAccessServerBuilder {
         Ok(TcpServer::new(tcp_listener, access, session_spawner))
     }
 
-    fn key(&self) -> &Arc<str> {
-        &self.listen_addr
-    }
-
     fn build_conn_handler(self) -> Result<Self::ConnHandler, Self::Err> {
         let access = Socks5ServerTcpAccessConnHandler::new(
             self.route_table,
@@ -202,10 +196,8 @@ impl Socks5ServerTcpAccessConnHandler {
             } => {
                 let cmd = "CONNECT".to_string();
                 let dst = upstream_addr.clone();
-                let upstream_addr = RouteAddr {
-                    protocol: ConcreteStreamType::Tcp.to_string().into(),
-                    address: upstream_addr,
-                };
+                let upstream_addr =
+                    RouteAddr::from_parts(ConcreteStreamType::Tcp.to_string(), upstream_addr);
                 let conn_context = ConnContext {
                     start: (std::time::Instant::now(), std::time::SystemTime::now()),
                     upstream_remote: upstream_addr.clone(),
@@ -258,10 +250,10 @@ impl Socks5ServerTcpAccessConnHandler {
             downstream_remote: downstream.peer_addr().ok(),
             downstream_local: Arc::clone(&self.listen_addr),
             session_table: self.stream_context.session_table.clone(),
-            destination: Some(RouteAddr {
-                protocol: ConcreteStreamType::Tcp.to_string().into(),
-                address: destination,
-            }),
+            destination: Some(RouteAddr::from_parts(
+                ConcreteStreamType::Tcp.to_string(),
+                destination,
+            )),
         };
         let retention = self.stream_context.retention.clone();
         let io_copy = CopyBidirectional {
@@ -478,10 +470,7 @@ impl Socks5ServerTcpAccessConnHandler {
         };
         let res = client::stream::establish(
             &chain,
-            RouteAddr {
-                address: destination,
-                protocol: ConcreteStreamType::Tcp.to_string().into(),
-            },
+            RouteAddr::from_parts(ConcreteStreamType::Tcp.to_string(), destination),
             &self.stream_context,
         )
         .await?;
@@ -552,4 +541,10 @@ pub enum EstablishError {
     CmdBindNotSupported,
     #[error("No UDP server available")]
     NoUdpServerAvailable,
+}
+
+impl loading::ReloadIdentity for Socks5ServerTcpAccessServerBuilder {
+    fn reload_identity(&self) -> Arc<str> {
+        self.listen_addr.clone()
+    }
 }

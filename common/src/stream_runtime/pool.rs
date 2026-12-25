@@ -13,7 +13,7 @@ use crate::{
         connect::stream::{StreamConnectorTable, StreamObfuscation},
         context::StreamRuntime,
     },
-    route::{HopConfig, HopConfigBuildError, Registries},
+    route::{HopConfig, HopConfigBuildError, Registries, RouteHop},
 };
 
 use super::IoConnection;
@@ -53,19 +53,19 @@ pub type StreamConnPool = ConnPool<RouteAddr, Box<dyn IoConnection>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PoolBuilder(#[serde(default)] pub Vec<SharableConfig<HopConfig>>);
-impl PoolBuilder {
+pub struct PoolBuilder<H: RouteHop = HopConfig>(pub Vec<SharableConfig<H>>);
+impl<H: RouteHop> PoolBuilder<H> {
     pub fn new() -> Self {
         Self(vec![])
     }
     pub fn resolve(
         self,
-        registries: &Registries<'_>,
+        registries: &Registries<'_, H>,
     ) -> Result<ConnPool<RouteAddr, Box<dyn IoConnection>>, PoolBuildError> {
         let c = self
             .0
             .into_iter()
-            .map(|c| -> Result<HopConfig, PoolBuildError> {
+            .map(|c| -> Result<H, PoolBuildError> {
                 match c {
                     SharableConfig::SharingKey(k) => {
                         let mut conn = registries
@@ -75,7 +75,7 @@ impl PoolBuilder {
                             .ok_or(PoolBuildError::ProxyServerKeyNotFound(k.clone()))?;
                         // Keep the config key as the conn's name so pool
                         // logs print the name instead of the raw address.
-                        conn.name = Some(k);
+                        conn.set_name(k);
                         Ok(conn)
                     }
                     SharableConfig::Private(c) => Ok(c),
@@ -95,12 +95,12 @@ pub enum PoolBuildError {
     #[error("Proxy server key not found: {0}")]
     ProxyServerKeyNotFound(Arc<str>),
 }
-impl Default for PoolBuilder {
+impl<H: RouteHop> Default for PoolBuilder<H> {
     fn default() -> Self {
         Self::new()
     }
 }
-impl Merge for PoolBuilder {
+impl<H: RouteHop> Merge for PoolBuilder<H> {
     type Error = Infallible;
 
     fn merge(mut self, other: Self) -> Result<Self, Self::Error>
@@ -112,12 +112,12 @@ impl Merge for PoolBuilder {
     }
 }
 
-fn pool_entries_from_proxy_configs(
-    proxy_configs: impl Iterator<Item = HopConfig>,
+fn pool_entries_from_proxy_configs<H: RouteHop>(
+    proxy_configs: impl Iterator<Item = H>,
     connector_table: Arc<StreamConnectorTable>,
 ) -> impl Iterator<Item = ConnPoolEntry<RouteAddr, Box<dyn IoConnection>>> {
     proxy_configs.map(move |c| ConnPoolEntry {
-        key: c.address.clone(),
+        key: c.address().clone(),
         connect: Arc::new(PoolConnector {
             conn: c.clone(),
             connector_table: connector_table.clone(),
@@ -127,26 +127,26 @@ fn pool_entries_from_proxy_configs(
 }
 
 #[derive(Debug)]
-struct PoolConnector {
-    conn: HopConfig,
+struct PoolConnector<H: RouteHop> {
+    conn: H,
     connector_table: Arc<StreamConnectorTable>,
 }
 #[async_trait]
-impl tokio_conn_pool::Connect for PoolConnector {
+impl<H: RouteHop> tokio_conn_pool::Connect for PoolConnector<H> {
     type Connection = Box<dyn IoConnection>;
     async fn connect(&self) -> Option<Self::Connection> {
-        let addr = self.conn.address.clone();
-        let conn = if let Some((_, name)) = addr.reverse_tunnel() {
+        let addr = self.conn.address().clone();
+        let conn = if let Some(name) = addr.reverse_tunnel_name() {
             self.connector_table
-                .timed_connect_named(&addr.protocol, name, HEARTBEAT_INTERVAL)
+                .timed_connect_named(addr.protocol(), name, HEARTBEAT_INTERVAL)
                 .await
                 .ok()
         } else {
-            let sock_addrs = addr.address.to_socket_addrs().await.ok()?;
+            let sock_addrs = addr.address().to_socket_addrs().await.ok()?;
             let (stream, _sock_addr) = self
                 .connector_table
                 .timed_connect_any(
-                    &self.conn.address.protocol,
+                    self.conn.address().protocol(),
                     sock_addrs,
                     self.conn.stream_obfuscation(),
                     HEARTBEAT_INTERVAL,
@@ -164,11 +164,11 @@ impl tokio_conn_pool::Connect for PoolConnector {
 }
 
 #[derive(Debug)]
-struct PoolHeartbeat {
-    conn: HopConfig,
+struct PoolHeartbeat<H: RouteHop> {
+    conn: H,
 }
 #[async_trait]
-impl tokio_conn_pool::Heartbeat for PoolHeartbeat {
+impl<H: RouteHop> tokio_conn_pool::Heartbeat for PoolHeartbeat<H> {
     type Connection = Box<dyn IoConnection>;
     async fn heartbeat(&self, mut conn: Self::Connection) -> Option<Self::Connection> {
         match send_keep_alive(&mut conn, HEARTBEAT_INTERVAL, self.conn.header_crypto()).await {
@@ -176,7 +176,7 @@ impl tokio_conn_pool::Heartbeat for PoolHeartbeat {
             Err(_) => {
                 // The cell is dropped without a pull, so the ready count has to
                 // drop with it or the gauge would over-report warm-ness.
-                pool_ready_gauge(&self.conn.address).decrement(1.0);
+                pool_ready_gauge(self.conn.address()).decrement(1.0);
                 None
             }
         }
@@ -200,10 +200,10 @@ pub async fn connect_with_pool(
     if let (Some(stream), Some(sock_addr)) = (stream, sock_addr) {
         return Ok((stream, sock_addr));
     }
-    if let Some((_, name)) = addr.reverse_tunnel() {
+    if let Some(name) = addr.reverse_tunnel_name() {
         let stream = stream_context
             .connector_table
-            .timed_connect_named(&addr.protocol, name, timeout)
+            .timed_connect_named(addr.protocol(), name, timeout)
             .await
             .map_err(|source| ConnectError::ConnectNamed {
                 source,
@@ -218,7 +218,7 @@ pub async fn connect_with_pool(
         return Ok((stream, sock_addr));
     }
     let sock_addrs =
-        addr.address
+        addr.address()
             .to_socket_addrs()
             .await
             .map_err(|e| ConnectError::ResolveAddr {
@@ -238,7 +238,7 @@ pub async fn connect_with_pool(
     let (stream, sock_addr) = stream_context
         .connector_table
         .timed_connect_any(
-            &addr.protocol,
+            addr.protocol(),
             sock_addrs.iter().copied(),
             obfuscation,
             timeout,
@@ -283,6 +283,7 @@ pub enum ConnectError {
 mod tests {
     use std::{
         collections::HashMap,
+        ops::Deref,
         pin::Pin,
         task::{Context, Poll},
     };
@@ -369,10 +370,7 @@ mod tests {
     }
 
     fn stream_addr(addr: &str, protocol: &str) -> RouteAddr {
-        RouteAddr {
-            address: addr.parse::<SocketAddr>().unwrap().into(),
-            protocol: protocol.into(),
-        }
+        RouteAddr::from_parts(protocol, addr.parse::<SocketAddr>().unwrap().into())
     }
 
     fn conn_config(addr: &str, protocol: &str) -> HopConfig {
@@ -416,8 +414,8 @@ mod tests {
     }
 
     fn socket_addr_of(key: &RouteAddr) -> SocketAddr {
-        match *key.address {
-            InternetAddrKind::SocketAddr(addr) => addr,
+        match key.address().deref() {
+            InternetAddrKind::SocketAddr(addr) => *addr,
             InternetAddrKind::DomainName { .. } => panic!("test keys are socket addrs"),
         }
     }
@@ -524,10 +522,8 @@ mod tests {
             session_spawner: crate::session::SessionSpawner::channel().0,
             retention: crate::lifecycle::retention::RetentionActor::new().1,
         };
-        let route = |addr: &str| RouteAddr {
-            address: addr.parse::<SocketAddr>().unwrap().into(),
-            protocol: "tcp".into(),
-        };
+        let route =
+            |addr: &str| RouteAddr::from_parts("tcp", addr.parse::<SocketAddr>().unwrap().into());
         let refused = connect_with_pool(
             &route("127.0.0.1:1"),
             StreamObfuscation::default(),

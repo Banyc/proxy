@@ -3,15 +3,14 @@
 
 use std::{collections::HashSet, convert::Infallible, io, sync::Arc};
 
+use super::ReverseTunnelTransport;
 use crate::loading_commit::commit_failures;
+use crate::stream_proto::streams::rtp_mux::{RtpMuxPorts, parse_rtpmux_host};
 use common::{
     config::Merge,
     error::{AnyError, AnyResult},
     loading,
-    proxy_runtime::{
-        addr::{ReverseTunnelTransport, RouteAddr, RouteAddrStr},
-        context::Runtime,
-    },
+    proxy_runtime::{addr::RouteAddr, context::Runtime},
 };
 use serde::Deserialize;
 use thiserror::Error;
@@ -52,7 +51,7 @@ pub enum ReverseTunnelInitiatorProtocol {
         header_key: tokio_chacha20::config::ConfigBuilder,
         payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
         zero_nonce_prefix: bool,
-        bulk_port: Option<u16>,
+        ports: RtpMuxPorts,
     },
 }
 impl ReverseTunnelInitiatorProtocol {
@@ -79,7 +78,13 @@ impl ReverseTunnelInitiatorProtocol {
     pub fn bulk_port(&self) -> Option<u16> {
         match self {
             Self::Tcp { .. } => None,
-            Self::RtpMux { bulk_port, .. } => *bulk_port,
+            Self::RtpMux { ports, .. } => Some(ports.bulk_port()),
+        }
+    }
+    pub fn interactive_port(&self) -> Option<u16> {
+        match self {
+            Self::Tcp { .. } => None,
+            Self::RtpMux { ports, .. } => Some(ports.interactive_port()),
         }
     }
 }
@@ -87,7 +92,7 @@ impl ReverseTunnelInitiatorProtocol {
 #[derive(Debug, Clone)]
 pub struct ReverseTunnelInitiatorConfig {
     pub name: Arc<str>,
-    pub responder_addr: RouteAddrStr,
+    pub responder_addr: RouteAddr,
     pub allow_loopback: bool,
     pub protocol: ReverseTunnelInitiatorProtocol,
 }
@@ -100,7 +105,7 @@ pub enum ReverseTunnelResponderProtocol {
     RtpMux {
         header_key: tokio_chacha20::config::ConfigBuilder,
         zero_nonce_prefix: bool,
-        bulk_port: Option<u16>,
+        ports: RtpMuxPorts,
     },
 }
 impl ReverseTunnelResponderProtocol {
@@ -120,14 +125,20 @@ impl ReverseTunnelResponderProtocol {
     pub fn bulk_port(&self) -> Option<u16> {
         match self {
             Self::Tcp { .. } => None,
-            Self::RtpMux { bulk_port, .. } => *bulk_port,
+            Self::RtpMux { ports, .. } => Some(ports.bulk_port()),
+        }
+    }
+    pub fn interactive_port(&self) -> Option<u16> {
+        match self {
+            Self::Tcp { .. } => None,
+            Self::RtpMux { ports, .. } => Some(ports.interactive_port()),
         }
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct ReverseTunnelResponderConfig {
-    pub listen_addr: RouteAddrStr,
+    pub listen_addr: RouteAddr,
     pub protocol: ReverseTunnelResponderProtocol,
 }
 
@@ -146,7 +157,7 @@ struct RtpMuxInitiatorSeed {
     payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
     #[serde(default)]
     zero_nonce_prefix: bool,
-    bulk_port: Option<u16>,
+    ports: RtpMuxPorts,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -161,13 +172,13 @@ struct RtpMuxResponderSeed {
     header_key: tokio_chacha20::config::ConfigBuilder,
     #[serde(default)]
     zero_nonce_prefix: bool,
-    bulk_port: Option<u16>,
+    ports: RtpMuxPorts,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InitiatorSeed {
     name: Arc<str>,
-    responder_addr: RouteAddrStr,
+    responder_addr: String,
     #[serde(default)]
     allow_loopback: bool,
     tcp: Option<InitiatorProtocolSeed>,
@@ -176,9 +187,17 @@ struct InitiatorSeed {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ResponderSeed {
-    listen_addr: RouteAddrStr,
+    listen_addr: String,
     tcp: Option<ResponderProtocolSeed>,
     rtp_mux: Option<RtpMuxResponderSeed>,
+}
+
+fn parse_rtpmux_addr(
+    host: &str,
+    ports: RtpMuxPorts,
+    zero_nonce_prefix: bool,
+) -> Result<RouteAddr, String> {
+    parse_rtpmux_host(host, ports, zero_nonce_prefix).map_err(|e| e.to_string())
 }
 
 impl<'de> Deserialize<'de> for ReverseTunnelInitiatorConfig {
@@ -188,8 +207,11 @@ impl<'de> Deserialize<'de> for ReverseTunnelInitiatorConfig {
     {
         use serde::de::Error as _;
         let seed = InitiatorSeed::deserialize(deserializer)?;
-        let transport = seed.responder_addr.0.protocol.as_ref();
-        let expected = match transport {
+        let raw = seed.responder_addr.clone();
+        let (scheme, host) = raw.split_once("://").ok_or_else(|| {
+            D::Error::custom(BuildError::UnsupportedPhysicalTransport(raw.clone().into()))
+        })?;
+        let expected = match scheme {
             "tcp" => "tcp",
             "rtpmux" => "rtp_mux",
             other => {
@@ -205,9 +227,10 @@ impl<'de> Deserialize<'de> for ReverseTunnelInitiatorConfig {
                         "reverse tunnel tcp does not accept `zero_nonce_prefix`",
                     ));
                 }
+                let responder_addr = raw.parse::<RouteAddr>().map_err(D::Error::custom)?;
                 Ok(ReverseTunnelInitiatorConfig {
                     name: seed.name,
-                    responder_addr: seed.responder_addr,
+                    responder_addr,
                     allow_loopback: seed.allow_loopback,
                     protocol: ReverseTunnelInitiatorProtocol::Tcp {
                         header_key: protocol.header_key,
@@ -215,17 +238,22 @@ impl<'de> Deserialize<'de> for ReverseTunnelInitiatorConfig {
                     },
                 })
             }
-            (None, Some(protocol)) if expected == "rtp_mux" => Ok(ReverseTunnelInitiatorConfig {
-                name: seed.name,
-                responder_addr: seed.responder_addr,
-                allow_loopback: seed.allow_loopback,
-                protocol: ReverseTunnelInitiatorProtocol::RtpMux {
-                    header_key: protocol.header_key,
-                    payload_key: protocol.payload_key,
-                    zero_nonce_prefix: protocol.zero_nonce_prefix,
-                    bulk_port: protocol.bulk_port,
-                },
-            }),
+            (None, Some(protocol)) if expected == "rtp_mux" => {
+                let responder_addr =
+                    parse_rtpmux_addr(host, protocol.ports, protocol.zero_nonce_prefix)
+                        .map_err(D::Error::custom)?;
+                Ok(ReverseTunnelInitiatorConfig {
+                    name: seed.name,
+                    responder_addr,
+                    allow_loopback: seed.allow_loopback,
+                    protocol: ReverseTunnelInitiatorProtocol::RtpMux {
+                        header_key: protocol.header_key,
+                        payload_key: protocol.payload_key,
+                        zero_nonce_prefix: protocol.zero_nonce_prefix,
+                        ports: protocol.ports,
+                    },
+                })
+            }
             (None, None) => Err(D::Error::custom(format!(
                 "reverse tunnel initiator `{}` requires a `{expected}` protocol block",
                 seed.name
@@ -235,7 +263,7 @@ impl<'de> Deserialize<'de> for ReverseTunnelInitiatorConfig {
                 seed.name
             ))),
             _ => Err(D::Error::custom(format!(
-                "reverse tunnel initiator `{}` address uses `{transport}`; expected block `{expected}`",
+                "reverse tunnel initiator `{}` address uses `{scheme}`; expected block `{expected}`",
                 seed.name
             ))),
         }
@@ -249,8 +277,11 @@ impl<'de> Deserialize<'de> for ReverseTunnelResponderConfig {
     {
         use serde::de::Error as _;
         let seed = ResponderSeed::deserialize(deserializer)?;
-        let transport = seed.listen_addr.0.protocol.as_ref();
-        let expected = match transport {
+        let raw = seed.listen_addr.clone();
+        let (scheme, host) = raw.split_once("://").ok_or_else(|| {
+            D::Error::custom(BuildError::UnsupportedPhysicalTransport(raw.clone().into()))
+        })?;
+        let expected = match scheme {
             "tcp" => "tcp",
             "rtpmux" => "rtp_mux",
             other => {
@@ -266,32 +297,35 @@ impl<'de> Deserialize<'de> for ReverseTunnelResponderConfig {
                         "reverse tunnel tcp responder does not accept `zero_nonce_prefix`",
                     ));
                 }
+                let listen_addr = raw.parse::<RouteAddr>().map_err(D::Error::custom)?;
                 Ok(ReverseTunnelResponderConfig {
-                    listen_addr: seed.listen_addr,
+                    listen_addr,
                     protocol: ReverseTunnelResponderProtocol::Tcp {
                         header_key: protocol.header_key,
                     },
                 })
             }
-            (None, Some(protocol)) if expected == "rtp_mux" => Ok(ReverseTunnelResponderConfig {
-                listen_addr: seed.listen_addr,
-                protocol: ReverseTunnelResponderProtocol::RtpMux {
-                    header_key: protocol.header_key,
-                    zero_nonce_prefix: protocol.zero_nonce_prefix,
-                    bulk_port: protocol.bulk_port,
-                },
-            }),
+            (None, Some(protocol)) if expected == "rtp_mux" => {
+                let listen_addr =
+                    parse_rtpmux_addr(host, protocol.ports, protocol.zero_nonce_prefix)
+                        .map_err(D::Error::custom)?;
+                Ok(ReverseTunnelResponderConfig {
+                    listen_addr,
+                    protocol: ReverseTunnelResponderProtocol::RtpMux {
+                        header_key: protocol.header_key,
+                        zero_nonce_prefix: protocol.zero_nonce_prefix,
+                        ports: protocol.ports,
+                    },
+                })
+            }
             (None, None) => Err(D::Error::custom(format!(
-                "reverse tunnel responder `{}` requires a `{expected}` protocol block",
-                seed.listen_addr.0
+                "reverse tunnel responder `{raw}` requires a `{expected}` protocol block"
             ))),
             (Some(_), Some(_)) => Err(D::Error::custom(format!(
-                "reverse tunnel responder `{}` has more than one protocol block",
-                seed.listen_addr.0
+                "reverse tunnel responder `{raw}` has more than one protocol block"
             ))),
             _ => Err(D::Error::custom(format!(
-                "reverse tunnel responder `{}` uses `{transport}`; expected block `{expected}`",
-                seed.listen_addr.0
+                "reverse tunnel responder `{raw}` uses `{scheme}`; expected block `{expected}`"
             ))),
         }
     }
@@ -409,15 +443,18 @@ pub async fn prepare(
     let mut tcp_responders = Vec::new();
     let mut rtp_responders = Vec::new();
     for config in config.responder {
-        let listen_addr = config.listen_addr.0;
+        let listen_addr = config.listen_addr;
         let transport = responder_transport(&listen_addr)?;
-        let key: Arc<str> = Arc::from(listen_addr.to_string());
-        if !responder_keys.insert(key.clone()) {
-            return Err(BuildError::DuplicateKey(key).into());
-        }
         let header_key = config.protocol.header_key().clone();
         let zero_nonce_prefix = config.protocol.zero_nonce_prefix();
         let bulk_port = config.protocol.bulk_port();
+        let key: Arc<str> = match bulk_port {
+            Some(bulk) => Arc::from(format!("{listen_addr}/{bulk}")),
+            None => Arc::from(listen_addr.to_string()),
+        };
+        if !responder_keys.insert(key.clone()) {
+            return Err(BuildError::DuplicateKey(key).into());
+        }
         match transport {
             ReverseTunnelTransport::Tcp => tcp_responders.push(TcpReverseTunnelResponderBuilder {
                 key,

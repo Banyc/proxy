@@ -53,12 +53,12 @@ use common::{
         connect::udp::UdpConnector,
         context::{Runtime, StreamRuntime, UdpRuntime},
     },
-    route::HopConfig,
     session::SessionSpawner,
     stream_runtime::pool::StreamConnPool,
 };
 use protocol::{
     access_server::{self, AccessServerConfig, AccessServerLoader},
+    route::HopConfig,
     stream_proto::connect::build_concrete_stream_connector_table,
 };
 use swap::Swap;

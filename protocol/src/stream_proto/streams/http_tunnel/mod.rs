@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, Mutex, atomic::AtomicBool},
 };
 
+use crate::route::{Registries, RouteTable, RouteTableBuilder};
 use crate::stream_proto::streams::{
     http_tunnel::{proxy::dispatch_proxy, tunnel::dispatch_tunnel},
     tcp::listener::TcpServer,
@@ -16,7 +17,7 @@ use common::{
     config::SharableConfig,
     loading,
     proxy_runtime::{client::stream::StreamEstablishError, context::StreamRuntime},
-    route::{ProbeFutures, Registries, RouteTable, RouteTableBuildError, RouteTableBuilder},
+    route::{ProbeFutures, RouteTableBuildError},
     stream_runtime::{HasIoAddr, OwnedIoStream, StreamServerHandleConn},
 };
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
@@ -138,10 +139,6 @@ impl loading::Build for HttpAccessServerBuilder {
         let tcp_listener = tokio::net::TcpListener::bind(listen_addr.as_ref()).await?;
         let server = TcpServer::new(tcp_listener, access, session_spawner);
         Ok(server)
-    }
-
-    fn key(&self) -> &Arc<str> {
-        &self.listen_addr
     }
 
     fn build_conn_handler(self) -> Result<Self::ConnHandler, Self::Err> {
@@ -374,10 +371,10 @@ mod tests {
 
     #[test]
     fn connect_error_exposes_attempted_upstream_address() {
-        let addr = common::proxy_runtime::addr::RouteAddr {
-            address: "127.0.0.1:8080".parse().unwrap(),
-            protocol: "tcp".into(),
-        };
+        let addr = common::proxy_runtime::addr::RouteAddr::from_parts(
+            "tcp",
+            "127.0.0.1:8080".parse().unwrap(),
+        );
         let source = common::stream_runtime::pool::ConnectError::ConnectAddr {
             source: io::Error::other("test"),
             addr: addr.clone(),
@@ -390,16 +387,16 @@ mod tests {
         let tunnel_err = TunnelError::EstablishProxyChain(Box::new(err));
         assert!(tunnel_err.upstream_addr().is_some());
         let up = tunnel_err.upstream_addr().unwrap();
-        assert_eq!(up.address.to_string(), "127.0.0.1:8080");
-        assert_eq!(up.protocol.as_ref(), "tcp");
+        assert_eq!(up.address().to_string(), "127.0.0.1:8080");
+        assert_eq!(up.protocol(), "tcp");
     }
 
     #[test]
     fn establish_error_exposes_structured_upstream_address() {
-        let addr = common::proxy_runtime::addr::RouteAddr {
-            address: "10.0.0.1:9090".parse().unwrap(),
-            protocol: "rtp-mux".into(),
-        };
+        let addr = common::proxy_runtime::addr::RouteAddr::from_parts(
+            "rtp-mux",
+            "10.0.0.1:9090".parse().unwrap(),
+        );
         let source = common::stream_runtime::pool::ConnectError::ConnectAddr {
             source: io::Error::other("test"),
             addr: addr.clone(),
@@ -411,7 +408,13 @@ mod tests {
         };
         let tunnel_err = TunnelError::from(err);
         let up = tunnel_err.upstream_addr().unwrap();
-        assert_eq!(up.protocol.as_ref(), "rtp-mux");
-        assert_eq!(up.address.to_string(), "10.0.0.1:9090");
+        assert_eq!(up.protocol(), "rtp-mux");
+        assert_eq!(up.address().to_string(), "10.0.0.1:9090");
+    }
+}
+
+impl loading::ReloadIdentity for HttpAccessServerBuilder {
+    fn reload_identity(&self) -> Arc<str> {
+        self.listen_addr.clone()
     }
 }

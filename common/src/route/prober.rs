@@ -12,7 +12,7 @@ use crate::{OptLog, clock::Clock, error::AnyError};
 
 use super::degradation::{RecyclePacer, RttDegradation};
 use super::rtt_stats::{DEAD_CONSECUTIVE_FAILURES, RttStats, ewma_loss};
-use super::{PROBE_ROUND_INTERVAL, RouteChain};
+use super::{PROBE_ROUND_INTERVAL, RouteHop};
 
 pub const PROBE_DEAD_INTERVAL: Duration = Duration::from_secs(60 * 2);
 const PROBES_PER_INTERVAL: u32 = 5;
@@ -79,13 +79,13 @@ fn poisson_interval(mean: Duration) -> Duration {
     d.clamp(PROBE_MIN_INTERVAL, PROBE_MAX_INTERVAL)
 }
 
-pub struct DisplayChain<'chain>(&'chain RouteChain);
-impl<'chain> DisplayChain<'chain> {
-    pub fn new(chain: &'chain RouteChain) -> Self {
+pub struct DisplayChain<'chain, H: RouteHop = crate::route::HopConfig>(&'chain [H]);
+impl<'chain, H: RouteHop> DisplayChain<'chain, H> {
+    pub fn new(chain: &'chain [H]) -> Self {
         Self(chain)
     }
 }
-impl fmt::Display for DisplayChain<'_> {
+impl<H: RouteHop> fmt::Display for DisplayChain<'_, H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "[")?;
         for (i, c) in self.0.iter().enumerate() {
@@ -116,32 +116,29 @@ pub struct ProbeOutcome {
     pub epilog: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
 }
 
-pub trait ProbeRtt {
-    fn probe_rtt(
-        &self,
-        chain: &RouteChain,
-    ) -> Pin<Box<dyn Future<Output = ProbeOutcome> + Send + '_>>;
+pub trait ProbeRtt<H: RouteHop = crate::route::HopConfig> {
+    fn probe_rtt(&self, chain: &[H]) -> Pin<Box<dyn Future<Output = ProbeOutcome> + Send + '_>>;
     /// The probe kind for prober logs, e.g. `"udp"` or `"stream"`.
     fn probe_kind(&self) -> &'static str {
         "unknown"
     }
-    fn recycle(&self, _chain: &RouteChain) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+    fn recycle(&self, _chain: &[H]) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async {})
     }
-    fn reoptimize(&self, _chain: &RouteChain) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+    fn reoptimize(&self, _chain: &[H]) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(async {})
     }
     fn session_stats(
         &self,
-        _chain: &RouteChain,
+        _chain: &[H],
     ) -> Pin<Box<dyn Future<Output = Option<String>> + Send + '_>> {
         Box::pin(async { None })
     }
 }
 
-pub(crate) async fn probe_task(
-    tracer: Arc<dyn ProbeRtt + Send + Sync>,
-    chain: Arc<RouteChain>,
+pub(crate) async fn probe_task<H: RouteHop>(
+    tracer: Arc<dyn ProbeRtt<H> + Send + Sync>,
+    chain: Arc<[H]>,
     rtt_stats_store: Arc<RwLock<RttStats>>,
     loss_store: Arc<RwLock<Option<f64>>>,
     clock: Arc<dyn Clock>,
@@ -209,7 +206,7 @@ pub(crate) async fn probe_task(
             *store
         };
         if reoptimize_pacer.allow(clock.now()) {
-            let addresses = DisplayChain(&chain);
+            let addresses = DisplayChain::new(&chain);
             trace!(%addresses, kind, "Timer reoptimize: reoptimizing first-hop relay");
             let _ = tokio::time::timeout(RTT_TIMEOUT, tracer.reoptimize(&chain)).await;
         }
@@ -217,7 +214,7 @@ pub(crate) async fn probe_task(
             && degradation.observe(srtt)
         {
             let mux = tracer.session_stats(&chain).await;
-            let addresses = DisplayChain(&chain);
+            let addresses = DisplayChain::new(&chain);
             if pacer.allow(clock.now()) {
                 info!(
                     %addresses,
@@ -243,7 +240,7 @@ pub(crate) async fn probe_task(
         if probes_since_log >= PROBES_PER_INTERVAL {
             probes_since_log = 0;
             let mux = tracer.session_stats(&chain).await;
-            let addresses = DisplayChain(&chain);
+            let addresses = DisplayChain::new(&chain);
             info!(
                 %addresses,
                 kind,
@@ -275,6 +272,7 @@ pub(crate) async fn probe_task(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::route::RouteChain;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A minimal `tracing::Subscriber` that renders every event's fields to

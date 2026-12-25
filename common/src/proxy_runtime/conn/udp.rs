@@ -69,7 +69,7 @@ pub struct FlowHdv {
 }
 impl From<&Flow> for FlowHdv {
     fn from(value: &Flow) -> Self {
-        let upstream = value.upstream.as_ref().map(|x| (&x.0.address).into());
+        let upstream = value.upstream.as_ref().map(|x| (x.0.address()).into());
         let downstream = value.downstream.0.into();
         Self {
             upstream,

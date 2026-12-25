@@ -4,6 +4,10 @@
 
 use std::{io, net::SocketAddr, sync::Arc, time::Instant};
 
+use super::{
+    REVERSE_TUNNEL_RTP_PROTOCOL, REVERSE_TUNNEL_TCP_PROTOCOL, ReverseTunnelTransport,
+    validate_reverse_tunnel_name,
+};
 use ae::anti_replay::ValidatorRef;
 use async_trait::async_trait;
 use common::{
@@ -11,10 +15,7 @@ use common::{
     header::codec::{timed_read_header_async, timed_write_header_async},
     loading,
     proxy_runtime::{
-        addr::{
-            REVERSE_TUNNEL_RTP_PROTOCOL, REVERSE_TUNNEL_TCP_PROTOCOL, ReverseTunnelTransport,
-            RouteAddr, validate_reverse_tunnel_name,
-        },
+        addr::RouteAddr,
         connect::{
             stream::NamedStreamConnect,
             udp::{NamedUdpConnect, UdpConnection},
@@ -389,7 +390,7 @@ impl loading::Build for TcpReverseTunnelResponderBuilder {
     type Server = TcpReverseTunnelResponder;
     type Err = BuildError;
     async fn build_server(self) -> Result<Self::Server, Self::Err> {
-        let listener = TcpListener::bind(self.listen_addr.address.to_string()).await?;
+        let listener = TcpListener::bind(self.listen_addr.address().to_string()).await?;
         Ok(TcpReverseTunnelResponder {
             listener,
             handler: self.build_conn_handler()?,
@@ -397,9 +398,6 @@ impl loading::Build for TcpReverseTunnelResponderBuilder {
     }
     fn build_conn_handler(self) -> Result<Self::ConnHandler, Self::Err> {
         responder_handler(self.header_key, self.runtime)
-    }
-    fn key(&self) -> &Arc<str> {
-        &self.key
     }
 }
 
@@ -423,7 +421,7 @@ impl loading::Build for RtpReverseTunnelResponderBuilder {
             .header_key
             .build()
             .map_err(|error| BuildError::HeaderCrypto(error.source.to_string()))?;
-        let interactive_addr = tokio::net::lookup_host(self.listen_addr.address.to_string())
+        let interactive_addr = tokio::net::lookup_host(self.listen_addr.address().to_string())
             .await?
             .next()
             .ok_or_else(|| {
@@ -455,9 +453,6 @@ impl loading::Build for RtpReverseTunnelResponderBuilder {
     fn build_conn_handler(self) -> Result<Self::ConnHandler, Self::Err> {
         responder_handler(self.header_key, self.runtime)
     }
-    fn key(&self) -> &Arc<str> {
-        &self.key
-    }
 }
 
 fn responder_handler(
@@ -472,4 +467,16 @@ fn responder_handler(
         stream_runtime: runtime.stream,
         udp_runtime: runtime.udp,
     })
+}
+
+impl loading::ReloadIdentity for TcpReverseTunnelResponderBuilder {
+    fn reload_identity(&self) -> Arc<str> {
+        self.key.clone()
+    }
+}
+
+impl loading::ReloadIdentity for RtpReverseTunnelResponderBuilder {
+    fn reload_identity(&self) -> Arc<str> {
+        self.key.clone()
+    }
 }

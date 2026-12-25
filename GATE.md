@@ -1080,6 +1080,41 @@ The default-tier tests pinning this are in `common::connect`, `common::route::ho
 `server::tests::checked_in_example_config_parses_with_protocol_blocks`, and
 `protocol/tests/loader_kinds_commit_scope`. No tri-mandate bound is touched.
 
+## Explicit rtp_mux ports and protocol-local hop behavior
+
+`rtp_mux` no longer allocates an adjacent interactive/bulk pair by default and
+no longer accepts ports inside its address. Every rtp_mux hop, listener, and
+reverse-tunnel endpoint uses a host-only `rtpmux://host` address and an
+explicit `ports = { interactive, bulk }` block; both ports are non-zero and
+differ. The two ports are part of the route identity: `RouteAddr` carries
+protocol-owned opaque `RouteAddrParams`, and the rtp_mux codec encodes both
+ports (plus `zero_nonce_prefix`) there, so two host-only configurations with
+different port pairs are distinct pool keys, listener identities, and
+reverse-tunnel responder keys.
+
+The protocol boundary is local: `common` owns only the opaque `RouteAddr`
+identity, `RouteAddrParams`, `StreamObfuscation` (key + opaque params), the
+`RouteHop` trait, and generic routing/pool plumbing. Each protocol module owns
+its hop parser (`HopProtocolSpec`), address display, dial-parameter codec, and
+stream obfuscation construction; `protocol::route` is only the generic
+container and spec table. `HopConfig` deserialization flattens the protocol
+block and dispatches by scheme to the owning module, so no protocol-specific
+parsing or parameter logic lives in `common` or in a central match.
+
+Default-tier tests pinning this:
+
+- `stream_proto::streams::rtp_mux::hop_tests::rtp_mux_hop_owns_its_ports_and_other_protocols_reject_them`
+- `stream_proto::streams::rtp_mux::hop_tests::rtp_mux_hop_rejects_old_and_malformed_port_forms`
+- `stream_proto::streams::rtp_mux::hop_tests::zero_nonce_prefix_is_opt_in_and_carried_in_the_route_params`
+- `stream_proto::streams::rtp_mux::hop_tests::host_only_forms_with_different_port_pairs_are_distinct_route_keys`
+- `stream_proto::streams::rtp::hop_tests::zero_nonce_prefix_is_opt_in_and_carried_in_the_route_params`
+- `reverse_tunnel::hop_tests::reverse_tunnel_hops_keep_their_virtual_name`
+- `route::tests::unknown_protocols_missing_blocks_and_mismatched_blocks_are_rejected`
+- `tests::stream::tests::rtp_mux_listener_and_hop_use_their_own_non_adjacent_bulk_port`
+- `reverse_tunnel::tests::reverse_tunnel_ports_are_explicit_and_host_only`
+
+No tri-mandate bound is touched.
+
 ## Residual limitations
 
 The checker is regex-and-brace-counting, the same tool level as the netem_test

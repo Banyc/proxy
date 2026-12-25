@@ -40,7 +40,7 @@ struct HttpProxyLog {
 impl fmt::Display for HttpProxyLog {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let duration = self.timing.duration().as_secs_f64();
-        let upstream_addrs = match self.upstream_addr.address.deref() {
+        let upstream_addrs = match self.upstream_addr.address().deref() {
             InternetAddrKind::SocketAddr(_) => self.upstream_addr.to_string(),
             InternetAddrKind::DomainName { .. } => {
                 format!("{},{}", self.upstream_addr, self.upstream_sock_addr.ip())
@@ -85,10 +85,7 @@ pub async fn dispatch_proxy(
         }
     };
     reporter.set_destination(dst_addr.to_string());
-    let dst_addr_stream = RouteAddr {
-        address: dst_addr,
-        protocol: ConcreteStreamType::Tcp.to_string().into(),
-    };
+    let dst_addr_stream = RouteAddr::from_parts(ConcreteStreamType::Tcp.to_string(), dst_addr);
     let req = req_modify_path(req);
     let router = upstream::Router::from_ctx(ctx);
     let proxy_ctx = HttpProxyContext {
@@ -107,7 +104,7 @@ async fn dispatch(
     downstream_upgrade: Option<OnUpgrade>,
     proxy_ctx: HttpProxyContext,
 ) -> HttpResult {
-    let action = router.route_table.action(&dst_addr.address);
+    let action = router.route_table.action(dst_addr.address());
     let Some(plan) = upstream::plan(dst_addr.clone(), action) else {
         trace!("Blocked");
         return Ok(respond_with_rejection());
@@ -129,13 +126,13 @@ async fn relay(
         Err(e) => {
             // The attempted upstream for the failure log: the chain error's
             // own upstream address, or the direct destination.
-            let attempted =
-                e.upstream_addr()
-                    .map(|a| a.address.to_string())
-                    .or_else(|| match &plan {
-                        upstream::RoutePlan::Direct(dst_addr) => Some(dst_addr.address.to_string()),
-                        upstream::RoutePlan::Chain { .. } => None,
-                    });
+            let attempted = e
+                .upstream_addr()
+                .map(|a| a.address().to_string())
+                .or_else(|| match &plan {
+                    upstream::RoutePlan::Direct(dst_addr) => Some(dst_addr.address().to_string()),
+                    upstream::RoutePlan::Chain { .. } => None,
+                });
             proxy_ctx.reporter.report(&e, attempted.as_deref());
             return Err(e);
         }
@@ -163,7 +160,7 @@ async fn relay(
                 upstream_addr: upstream.addr.clone(),
                 upstream_sock_addr: upstream.sock_addr,
                 downstream_addr: dn_remote,
-                destination: Some(dst_addr.address.clone()),
+                destination: Some(dst_addr.address().clone()),
                 method: proxy_ctx.method,
                 uri: proxy_ctx.uri,
             };
@@ -175,7 +172,7 @@ async fn relay(
                 upstream_addr: upstream.addr.clone(),
                 upstream_sock_addr: upstream.sock_addr,
                 downstream_addr: proxy_ctx.reporter.downstream.remote,
-                destination: Some(dst_addr.address.clone()),
+                destination: Some(dst_addr.address().clone()),
                 method: proxy_ctx.method,
                 uri: proxy_ctx.uri,
             };
@@ -187,7 +184,7 @@ async fn relay(
                     upstream_sock_addr: upstream.sock_addr,
                     downstream_addr: proxy_ctx.reporter.downstream.remote,
                 },
-                destination: dst_addr.address,
+                destination: dst_addr.address().clone(),
             })
                 .into();
             if let Some(x) = LOGGER.lock().unwrap().as_ref() {

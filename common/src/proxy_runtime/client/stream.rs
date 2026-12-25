@@ -9,7 +9,7 @@ use crate::{
         addr::RouteAddr, conn::stream::ConnAndAddr, context::StreamRuntime,
         relay::same_key_nonce_ciphertext,
     },
-    route::{HopConfig, ProbeRtt, RouteChain, convert_proxies_to_header_crypto_pairs},
+    route::{ProbeRtt, RouteHop, convert_proxies_to_header_crypto_pairs},
     stream_runtime::{
         HasIoAddr, IoConnection, OwnedIoStream,
         pool::{ConnectError, connect_with_pool},
@@ -21,6 +21,7 @@ use std::{
     io,
     net::SocketAddr,
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll},
     time::{Duration, Instant},
 };
@@ -99,8 +100,8 @@ impl HasIoAddr for PayloadCryptoConn {
 }
 
 #[instrument(skip_all)]
-pub async fn establish(
-    proxies: &RouteChain,
+pub async fn establish<H: RouteHop>(
+    proxies: &[H],
     destination: RouteAddr,
     stream_context: &StreamRuntime,
 ) -> Result<ConnAndAddr, StreamEstablishError> {
@@ -117,7 +118,7 @@ pub async fn establish(
             source: Box::new(source),
             upstream_addr: destination.clone(),
         })?;
-        stream.set_stream_name(&destination.address.to_string());
+        stream.set_stream_name(&destination.address().to_string());
         return Ok(ConnAndAddr {
             stream,
             addr: destination,
@@ -125,7 +126,7 @@ pub async fn establish(
         });
     }
     let (mut stream, addr, sock_addr) = {
-        let proxy_addr = &proxies[0].address;
+        let proxy_addr = proxies[0].address();
         let (stream, sock_addr) = connect_with_pool(
             proxy_addr,
             proxies[0].stream_obfuscation(),
@@ -140,7 +141,7 @@ pub async fn establish(
         })?;
         (stream, proxy_addr.clone(), sock_addr)
     };
-    stream.set_stream_name(&destination.address.to_string());
+    stream.set_stream_name(&destination.address().to_string());
     let pairs = convert_proxies_to_header_crypto_pairs(proxies, Some(destination));
     for ((header, crypto), proxy) in pairs.iter().zip(proxies) {
         trace!(?header, "Writing headers to stream");
@@ -204,17 +205,17 @@ impl StreamTracer {
         Self { stream_context }
     }
 }
-impl ProbeRtt for StreamTracer {
+impl<H: RouteHop> ProbeRtt<H> for StreamTracer {
     fn probe_kind(&self) -> &'static str {
         "stream"
     }
     fn probe_rtt(
         &self,
-        chain: &RouteChain,
+        chain: &[H],
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::route::ProbeOutcome> + Send>>
     {
         let stream_context = self.stream_context.clone();
-        let chain: Vec<HopConfig> = chain.to_vec();
+        let chain: Vec<H> = chain.to_vec();
         Box::pin(async move {
             crate::route::ProbeOutcome {
                 rtt: probe_rtt(&chain, &stream_context).await.map_err(Into::into),
@@ -225,83 +226,83 @@ impl ProbeRtt for StreamTracer {
     }
     fn recycle(
         &self,
-        chain: &RouteChain,
+        chain: &[H],
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         let Some(first) = chain.first() else {
             return Box::pin(async {});
         };
-        let addr = first.address.clone();
-        let protocol = first.address.protocol.clone();
+        let addr = first.address().clone();
+        let protocol: Arc<str> = first.address().protocol().into();
         let connector_table = self.stream_context.connector_table.clone();
         Box::pin(async move {
-            if addr.reverse_tunnel().is_some() {
+            if addr.reverse_tunnel_name().is_some() {
                 return;
             }
-            let Ok(sock_addrs) = addr.address.to_socket_addrs().await else {
+            let Ok(sock_addrs) = addr.address().to_socket_addrs().await else {
                 return;
             };
             for sock_addr in sock_addrs.iter() {
-                connector_table.reset_addr(protocol.as_ref(), *sock_addr);
+                connector_table.reset_addr(&protocol, *sock_addr);
             }
         })
     }
     fn reoptimize(
         &self,
-        chain: &RouteChain,
+        chain: &[H],
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         let Some(first) = chain.first() else {
             return Box::pin(async {});
         };
-        let addr = first.address.clone();
-        let protocol = first.address.protocol.clone();
+        let addr = first.address().clone();
+        let protocol: Arc<str> = first.address().protocol().into();
         let connector_table = self.stream_context.connector_table.clone();
         Box::pin(async move {
-            if addr.reverse_tunnel().is_some() {
+            if addr.reverse_tunnel_name().is_some() {
                 return;
             }
-            let Ok(sock_addrs) = addr.address.to_socket_addrs().await else {
+            let Ok(sock_addrs) = addr.address().to_socket_addrs().await else {
                 return;
             };
             for sock_addr in sock_addrs.iter() {
-                connector_table.reoptimize(protocol.as_ref(), *sock_addr);
+                connector_table.reoptimize(&protocol, *sock_addr);
             }
         })
     }
     fn session_stats(
         &self,
-        chain: &RouteChain,
+        chain: &[H],
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send>> {
         let Some(first) = chain.first() else {
             return Box::pin(async { None });
         };
-        let addr = first.address.clone();
-        let stream_type = first.address.protocol.clone();
+        let addr = first.address().clone();
+        let stream_type: Arc<str> = first.address().protocol().into();
         let connector_table = self.stream_context.connector_table.clone();
         Box::pin(async move {
-            if let Some((_, name)) = addr.reverse_tunnel() {
+            if let Some(name) = addr.reverse_tunnel_name() {
                 return connector_table.named_session_stats(&stream_type, name);
             }
-            if !connector_table.reports_session_stats(stream_type.as_ref()) {
+            if !connector_table.reports_session_stats(&stream_type) {
                 return None;
             }
-            let Ok(sock_addrs) = addr.address.to_socket_addrs().await else {
+            let Ok(sock_addrs) = addr.address().to_socket_addrs().await else {
                 return None;
             };
-            sock_addrs.iter().find_map(|sock_addr| {
-                connector_table.session_stats(stream_type.as_ref(), *sock_addr)
-            })
+            sock_addrs
+                .iter()
+                .find_map(|sock_addr| connector_table.session_stats(&stream_type, *sock_addr))
         })
     }
 }
-pub async fn probe_rtt(
-    proxies: &RouteChain,
+pub async fn probe_rtt<H: RouteHop>(
+    proxies: &[H],
     stream_context: &StreamRuntime,
 ) -> Result<Duration, TraceError> {
     if proxies.is_empty() {
         return Ok(Duration::from_secs(0));
     }
     let (mut stream, _addr, _sock_addr) = {
-        let proxy_addr = &proxies[0].address;
+        let proxy_addr = proxies[0].address();
         let (stream, sock_addr) = connect_with_pool(
             proxy_addr,
             proxies[0].stream_obfuscation(),
@@ -354,14 +355,12 @@ pub enum TraceError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::route::HopConfig;
     use crate::{
         anti_replay::{VALIDATOR_CAPACITY, VALIDATOR_TIME_FRAME},
         connect::{ConnectorConfig, connector_config_cell},
         lifecycle::retention::{RetentionActor, RetentionActorSender},
-        proxy_runtime::{
-            addr::REVERSE_TUNNEL_TCP_PROTOCOL,
-            connect::stream::{NamedStreamConnect, StreamConnect, StreamConnectorTable},
-        },
+        proxy_runtime::connect::stream::{NamedStreamConnect, StreamConnect, StreamConnectorTable},
         session::SessionSpawner,
         stream_runtime::pool::StreamConnPool,
     };
@@ -552,10 +551,7 @@ mod tests {
     }
 
     fn destination(addr: &str) -> RouteAddr {
-        RouteAddr {
-            address: crate::addr::InternetAddr::from_str(addr).unwrap(),
-            protocol: Arc::from("tcp"),
-        }
+        RouteAddr::from_parts("tcp", crate::addr::InternetAddr::from_str(addr).unwrap())
     }
 
     /// An empty chain connects straight to the destination; a refused
@@ -564,7 +560,7 @@ mod tests {
     async fn establish_reports_a_destination_connect_failure() {
         let mock = Arc::new(MockConnect::refused());
         let runtime = test_runtime(tcp_connectors(mock));
-        let err = establish(&[], destination("127.0.0.1:9"), &runtime)
+        let err = establish::<HopConfig>(&[], destination("127.0.0.1:9"), &runtime)
             .await
             .unwrap_err();
         assert!(
@@ -628,7 +624,7 @@ mod tests {
         let mock = Arc::new(MockConnect::refused());
         let runtime = test_runtime(tcp_connectors(Arc::clone(&mock)));
         let tracer = StreamTracer::new(runtime);
-        assert_eq!(tracer.probe_kind(), "stream");
+        assert_eq!(ProbeRtt::<HopConfig>::probe_kind(&tracer), "stream");
 
         let chain = vec![hop("tcp://10.0.0.1:9000")];
         tracer.recycle(&chain).await;
@@ -666,12 +662,26 @@ mod tests {
     async fn stream_tracer_reads_a_reverse_tunnel_hops_named_stats() {
         let runtime = test_runtime(HashMap::new());
         let _registration = runtime.connector_table.register_named(
-            Arc::from(REVERSE_TUNNEL_TCP_PROTOCOL),
+            Arc::from("revtuntcp"),
             Arc::from("private-a"),
             Arc::new(NamedStats),
         );
         let tracer = StreamTracer::new(runtime);
-        let chain = vec![hop("revtuntcp://private-a")];
+        let chain = vec![
+            HopConfig::new(
+                None,
+                RouteAddr::new(
+                    "revtuntcp",
+                    crate::addr::InternetAddr::from_host_and_port("private-a", 0).unwrap(),
+                    crate::proxy_runtime::addr::RouteAddrParams::empty(),
+                    "revtuntcp://private-a",
+                    crate::proxy_runtime::addr::RouteAddrKind::ReverseTunnel("private-a".into()),
+                ),
+                tokio_chacha20::config::Config::new([0x11; 32].into()),
+                None,
+            )
+            .unwrap(),
+        ];
         assert_eq!(
             tracer.session_stats(&chain).await.as_deref(),
             Some("peer=10.0.0.9:1,uptime=1s")

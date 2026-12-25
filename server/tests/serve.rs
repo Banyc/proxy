@@ -91,15 +91,33 @@ allow_loopback = true
 rtp = { header_key = "cHJveHktZXhhbXBsZS1rZXk" }
 
 [[proxy_server.rtp_mux_server]]
-listen_addr = "127.0.0.1:0"
+listen_host = "127.0.0.1"
 allow_loopback = true
-rtp_mux = { header_key = "cHJveHktZXhhbXBsZS1rZXk" }
+rtp_mux = { header_key = "cHJveHktZXhhbXBsZS1rZXk", ports = { interactive = __RTP_MUX_INTERACTIVE__, bulk = __RTP_MUX_BULK__ } }
 "#;
 
 /// A config that deserializes but whose route resolution fails: every
 /// `conn_selector = "default"` reference names a key that is not defined.
+fn free_udp_port_pair() -> (u16, u16) {
+    let a = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let b = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let pa = a.local_addr().unwrap().port();
+    let pb = b.local_addr().unwrap().port();
+    assert_ne!(pa, pb);
+    drop(a);
+    drop(b);
+    (pa, pb)
+}
+
+fn valid_config() -> String {
+    let (interactive, bulk) = free_udp_port_pair();
+    VALID
+        .replace("__RTP_MUX_INTERACTIVE__", &interactive.to_string())
+        .replace("__RTP_MUX_BULK__", &bulk.to_string())
+}
+
 fn invalid_conn_selector_config() -> String {
-    VALID.replace("conn_selector = \"default\"", "conn_selector = \"missing\"")
+    valid_config().replace("conn_selector = \"default\"", "conn_selector = \"missing\"")
 }
 
 /// A [`ReadConfig`] that serves a scripted sequence of TOML configs (the last
@@ -146,9 +164,9 @@ async fn a_reload_is_applied_and_a_failed_prepare_does_not_kill_the_server() {
     let (reads_tx, mut reads_rx) = tokio::sync::mpsc::channel(8);
     let reader = ScriptedReader::new(
         vec![
-            VALID.to_string(),
+            valid_config(),
             invalid_conn_selector_config(),
-            VALID.to_string(),
+            valid_config(),
         ],
         reads_tx,
     );

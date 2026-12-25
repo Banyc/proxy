@@ -17,6 +17,7 @@ mux = { workspace = true }
 rtp = { workspace = true }
 rtp_mux = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 swap = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
@@ -34,7 +35,6 @@ monitor_table = { workspace = true }
 tokio-util = { workspace = true }
 
 [dev-dependencies]
-serde_json = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }
 
 [lints.clippy]

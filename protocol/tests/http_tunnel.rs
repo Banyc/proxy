@@ -25,12 +25,12 @@ use common::{
         connect::udp::UdpConnector,
         context::StreamRuntime,
     },
-    route::{
-        HopConfig, ProbeFutures, ProbeRtt, RouteAction, RouteSelector, RouteTable, RouteTableEntry,
-        WeightedRouteChain,
-    },
+    route::{ProbeFutures, ProbeRtt},
     session::SessionSpawner,
     stream_runtime::pool::StreamConnPool,
+};
+use protocol::route::{
+    HopConfig, RouteAction, RouteSelector, RouteTable, RouteTableEntry, WeightedRouteChain,
 };
 use protocol::stream_proto::{
     addr::ConcreteStreamType,
@@ -181,10 +181,7 @@ async fn spawn_tcp_greet(tasks: &mut Tasks, req: &[u8], resp: &[u8], accepts: us
             result.unwrap();
         }
     });
-    RouteAddr {
-        address: addr.into(),
-        protocol: ConcreteStreamType::Tcp.to_string().into(),
-    }
+    RouteAddr::from_parts(ConcreteStreamType::Tcp.to_string(), addr.into())
 }
 
 /// A minimal HTTP/1.1 origin: reads one request head, asserts it starts with
@@ -290,7 +287,7 @@ async fn connect_direct_relays_bytes_byte_exact() {
     let greet = spawn_tcp_greet(&mut tasks, req_msg, resp_msg, 1).await;
 
     let mut stream = TcpStream::connect(server_addr).await.unwrap();
-    let head = http_connect(&mut stream, &greet.address).await;
+    let head = http_connect(&mut stream, &greet.address()).await;
     assert!(
         head.starts_with("HTTP/1.1 200"),
         "a CONNECT to a direct destination must be accepted: {head:?}"
@@ -418,12 +415,9 @@ async fn spawn_guarded_tcp_proxy(tasks: &mut Tasks) -> HopConfig {
         let _set_conn_handler_tx = set_conn_handler_tx;
         server.serve(set_conn_handler_rx).await.unwrap();
     });
-    HopConfig::new(
+    protocol::stream_proto::streams::tcp::hop_config(
         None,
-        RouteAddr {
-            address: addr.into(),
-            protocol: ConcreteStreamType::Tcp.to_string().into(),
-        },
+        RouteAddr::from_parts(ConcreteStreamType::Tcp.to_string(), addr.into()),
         crypto,
         None,
     )
@@ -433,7 +427,8 @@ async fn spawn_guarded_tcp_proxy(tasks: &mut Tasks) -> HopConfig {
 fn chained_route_table(tasks: &mut Tasks, hop: HopConfig) -> RouteTable {
     let stream_context = stream_context(tasks);
     let mut probes = ProbeFutures::new();
-    let tracer: Arc<dyn ProbeRtt + Send + Sync> = Arc::new(StreamTracer::new(stream_context));
+    let tracer: Arc<dyn ProbeRtt<HopConfig> + Send + Sync> =
+        Arc::new(StreamTracer::new(stream_context));
     let selector = RouteSelector::new(
         vec![WeightedRouteChain {
             weight: 1,
@@ -470,7 +465,7 @@ async fn connect_routes_through_a_configured_proxy_chain() {
     let greet = spawn_tcp_greet(&mut tasks, req_msg, b"never relayed", 1).await;
 
     let mut stream = TcpStream::connect(server_addr).await.unwrap();
-    let head = http_connect(&mut stream, &greet.address).await;
+    let head = http_connect(&mut stream, &greet.address()).await;
     assert!(
         head.starts_with("HTTP/1.1 200"),
         "the access server establishes the chain before relaying: {head:?}"

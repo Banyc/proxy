@@ -14,6 +14,7 @@ use common::{
     connect::ConnectorBindReader,
     error::AnyResult,
     loading,
+    proxy_runtime::addr::{RouteAddr, RouteAddrKind, RouteAddrParams},
     proxy_runtime::{
         conn_handler::{
             ListenerBindError,
@@ -151,7 +152,7 @@ impl StreamConnect for RtpConnector {
                 handshake: false,
                 fec: self.fec,
                 obfuscation_key: obfuscation.key,
-                obfuscation_zero_nonce_prefix: obfuscation.zero_nonce_prefix,
+                obfuscation_zero_nonce_prefix: decode_rtp_dial_params(&obfuscation.route_params),
                 ..rtp::udp::ConnectConfig::default()
             },
         )
@@ -288,10 +289,6 @@ impl loading::Build for RtpProxyServerBuilder {
     fn build_conn_handler(self) -> Result<Self::ConnHandler, Self::Err> {
         self.inner.build().map_err(|e| e.into())
     }
-
-    fn key(&self) -> &Arc<str> {
-        &self.listen_addr
-    }
 }
 #[derive(Debug, Error)]
 pub enum RtpProxyServerBuildError {
@@ -349,5 +346,134 @@ mod tests {
             wrong_option.is_err(),
             "rtp_mux-only options must not be accepted by rtp"
         );
+    }
+}
+
+impl loading::ReloadIdentity for RtpProxyServerBuilder {
+    fn reload_identity(&self) -> Arc<str> {
+        self.listen_addr.clone()
+    }
+}
+
+/// Protocol-owned hop config for the `rtp` transport.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct RtpHopConfig {
+    pub auth: crate::route::HopAuthConfig,
+    pub zero_nonce_prefix: bool,
+}
+
+pub fn encode_rtp_dial_params(zero_nonce_prefix: bool) -> RouteAddrParams {
+    RouteAddrParams::from_bytes(vec![u8::from(zero_nonce_prefix)])
+}
+pub fn decode_rtp_dial_params(params: &RouteAddrParams) -> bool {
+    params.as_bytes().first().copied().unwrap_or(0) != 0
+}
+
+pub struct RtpHopSpec;
+impl crate::route::HopProtocolSpec for RtpHopSpec {
+    fn scheme(&self) -> &'static str {
+        "rtp"
+    }
+    fn block_name(&self) -> &'static str {
+        "rtp"
+    }
+    fn parse(
+        &self,
+        block: serde_json::Value,
+        _host_part: &str,
+        raw_address: &str,
+    ) -> Result<crate::route::ParsedHop, crate::route::HopConfigBuildError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Seed {
+            header_key: String,
+            payload_key: Option<String>,
+            #[serde(default)]
+            zero_nonce_prefix: bool,
+        }
+        let seed: Seed = serde_json::from_value(block)
+            .map_err(|e| crate::route::HopConfigBuildError::InvalidAddress(e.to_string()))?;
+        let auth = crate::route::build_auth::<serde_json::Error>(seed.header_key, seed.payload_key)
+            .map_err(|e| crate::route::HopConfigBuildError::InvalidAddress(e.to_string()))?;
+        let parsed = crate::route::parse_plain_address(raw_address)?;
+        let address = RouteAddr::new(
+            "rtp",
+            parsed.address().clone(),
+            encode_rtp_dial_params(seed.zero_nonce_prefix),
+            format!("rtp://{}", parsed.address()),
+            RouteAddrKind::Direct,
+        );
+        let stream_obfuscation = common::proxy_runtime::connect::stream::StreamObfuscation::new(
+            Some(*auth.header_crypto.key()),
+            encode_rtp_dial_params(seed.zero_nonce_prefix),
+        );
+        Ok(crate::route::ParsedHop {
+            address,
+            protocol: crate::route::HopProtocolConfig::Rtp(RtpHopConfig {
+                auth,
+                zero_nonce_prefix: seed.zero_nonce_prefix,
+            }),
+            stream_obfuscation,
+        })
+    }
+}
+
+pub fn hop_config(
+    name: Option<Arc<str>>,
+    address: RouteAddr,
+    header_crypto: tokio_chacha20::config::Config,
+    payload_crypto: Option<tokio_chacha20::config::Config>,
+    zero_nonce_prefix: bool,
+) -> Result<crate::route::HopConfig, crate::route::HopConfigBuildError> {
+    let auth = crate::route::HopAuthConfig {
+        header_crypto,
+        payload_crypto,
+    };
+    let address = RouteAddr::new(
+        "rtp",
+        address.address().clone(),
+        encode_rtp_dial_params(zero_nonce_prefix),
+        format!("rtp://{}", address.address()),
+        RouteAddrKind::Direct,
+    );
+    let stream_obfuscation = common::proxy_runtime::connect::stream::StreamObfuscation::new(
+        Some(*auth.header_crypto.key()),
+        encode_rtp_dial_params(zero_nonce_prefix),
+    );
+    Ok(crate::route::HopConfig::from_parts(
+        name,
+        address,
+        crate::route::HopProtocolConfig::Rtp(RtpHopConfig {
+            auth,
+            zero_nonce_prefix,
+        }),
+        stream_obfuscation,
+    ))
+}
+
+#[cfg(test)]
+mod hop_tests {
+    use super::*;
+    use crate::route::HopConfig;
+
+    #[test]
+    fn zero_nonce_prefix_is_opt_in_and_carried_in_the_route_params() {
+        let default: HopConfig = serde_json::from_str(
+            r#"{"address": "rtp://127.0.0.1:4500", "rtp": {"header_key": "aGVsbG8"}}"#,
+        )
+        .unwrap();
+        assert!(!decode_rtp_dial_params(default.address.params()));
+        let opted: HopConfig = serde_json::from_str(
+            r#"{"address": "rtp://127.0.0.1:4500", "rtp": {"header_key": "aGVsbG8", "zero_nonce_prefix": true}}"#,
+        )
+        .unwrap();
+        assert!(decode_rtp_dial_params(opted.address.params()));
+        assert!(decode_rtp_dial_params(
+            &opted.stream_obfuscation().route_params
+        ));
+        assert!(serde_json::from_str::<HopConfig>(
+            r#"{"address": "tcp://127.0.0.1:1", "tcp": {"header_key": "aGVsbG8", "zero_nonce_prefix": true}}"#
+        )
+        .is_err());
     }
 }

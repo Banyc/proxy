@@ -4,6 +4,7 @@ pub mod access_server;
 mod loading_commit;
 pub mod proxy_server;
 pub mod reverse_tunnel;
+pub mod route;
 pub mod socks5;
 pub mod stream_proto;
 pub mod udp_proto;

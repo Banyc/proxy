@@ -104,9 +104,9 @@ impl UdpProxyConnHandler {
         DownstreamWrite: UdpSend + Send + 'static,
     {
         let upstream_route = &flow.upstream.as_ref().unwrap().0;
-        if upstream_route.reverse_tunnel().is_none() {
+        if upstream_route.reverse_tunnel_name().is_none() {
             let resolved_upstream = *upstream_route
-                .address
+                .address()
                 .to_socket_addrs()
                 .await
                 .map_err(|e| UdpProxyError::Resolve {
@@ -121,14 +121,14 @@ impl UdpProxyConnHandler {
                 });
             }
         }
+        let obfuscation = StreamObfuscation::new(
+            Some(*self.header_crypto.key()),
+            upstream_route.params().clone(),
+        );
         let upstream = self
             .udp_context
             .connector
-            .connect_route(
-                upstream_route,
-                StreamObfuscation::new(Some(*self.header_crypto.key()), false),
-                crate::STREAM_IO_TIMEOUT,
-            )
+            .connect_route(upstream_route, obfuscation, crate::STREAM_IO_TIMEOUT)
             .await
             .map_err(|e| UdpProxyError::ConnectUpstream {
                 source: e,
@@ -706,7 +706,10 @@ mod tests {
     fn each_proxy_error_maps_to_its_documented_route_kind() {
         use crate::proxy_runtime::relay::udp::CopyBiError;
 
-        let addr = crate::proxy_runtime::addr::RouteAddr::udp("127.0.0.1:9".parse().unwrap());
+        let addr = crate::proxy_runtime::addr::RouteAddr::from_parts(
+            "udp",
+            "127.0.0.1:9".parse().unwrap(),
+        );
         let cases = [
             (
                 UdpProxyError::Resolve {
@@ -863,7 +866,8 @@ mod tests {
         write_header(
             &mut packet,
             &RouteRequest::<crate::proxy_runtime::addr::RouteAddr> {
-                upstream: Some(crate::proxy_runtime::addr::RouteAddr::udp(
+                upstream: Some(crate::proxy_runtime::addr::RouteAddr::from_parts(
+                    "udp",
                     "127.0.0.1:9".parse().unwrap(),
                 )),
             },
@@ -903,7 +907,10 @@ mod tests {
             EstablishedTunnel::Relay(flow) => {
                 assert_eq!(
                     flow.upstream.0,
-                    crate::proxy_runtime::addr::RouteAddr::udp("127.0.0.1:9".parse().unwrap())
+                    crate::proxy_runtime::addr::RouteAddr::from_parts(
+                        "udp",
+                        "127.0.0.1:9".parse().unwrap()
+                    )
                 );
             }
             _ => panic!("expected a relay flow"),

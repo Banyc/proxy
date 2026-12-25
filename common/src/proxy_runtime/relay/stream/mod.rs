@@ -129,7 +129,7 @@ where
             upstream_addr: log.upstream_addr.clone(),
             upstream_sock_addr: log.upstream_sock_addr,
             downstream_addr: log.downstream_addr,
-            destination: destination.map(|d| d.address),
+            destination: destination.map(|d| d.address().clone()),
         };
         (finished, log, res)
     }
@@ -151,7 +151,7 @@ fn log(log: StreamLog, destination: Option<RouteAddr>) {
         Some(d) => {
             let log = StreamProxyLog {
                 stream: log,
-                destination: d.address,
+                destination: d.address().clone(),
             };
             let record = (&log).into();
             if let Some(x) = LOGGER.lock().unwrap().as_ref() {

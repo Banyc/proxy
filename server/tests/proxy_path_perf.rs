@@ -388,15 +388,20 @@ impl Regime {
 struct ImpairedHop {
     interactive: NetemPair,
     bulk: NetemPair,
-    /// The address a client dials to reach the hop (the interactive lane's
-    /// netem client-side socket; the bulk lane is derived as port + 1).
+    /// The addresses a client dials to reach the hop (the two lanes' netem
+    /// client-side sockets).
     client_addr: SocketAddr,
+    bulk_client_addr: SocketAddr,
 }
 
 impl ImpairedHop {
-    fn spawn(server_interactive: SocketAddr, c2s: &NetemConfig, s2c: &NetemConfig) -> Self {
+    fn spawn(
+        server_interactive: SocketAddr,
+        server_bulk: SocketAddr,
+        c2s: &NetemConfig,
+        s2c: &NetemConfig,
+    ) -> Self {
         let (client_port, bulk_client_port) = alloc_adjacent_udp_pair();
-        let bulk_server = localhost(server_interactive.port() + 1);
         let interactive = NetemPair::spawn_on(
             server_interactive,
             c2s.clone(),
@@ -406,7 +411,7 @@ impl ImpairedHop {
         )
         .expect("bind the interactive-lane netem pair");
         let bulk = NetemPair::spawn_on(
-            bulk_server,
+            server_bulk,
             c2s.clone(),
             s2c.clone(),
             localhost(bulk_client_port),
@@ -414,10 +419,12 @@ impl ImpairedHop {
         )
         .expect("bind the bulk-lane netem pair");
         let client_addr = interactive.client_addr();
+        let bulk_client_addr = bulk.client_addr();
         Self {
             interactive,
             bulk,
             client_addr,
+            bulk_client_addr,
         }
     }
 
@@ -514,7 +521,9 @@ struct ChainHandle {
 /// existing chain arm has always run.
 fn chain_config_text(
     hop_addr: SocketAddr,
+    hop_bulk: SocketAddr,
     proxy_addr: SocketAddr,
+    proxy_bulk: u16,
     access_port: u16,
     echo: SocketAddr,
     pool_key: Option<&str>,
@@ -525,7 +534,7 @@ fn chain_config_text(
     };
     format!(
         r#"{pool}[stream.upstream]
-"hop" = {{ address = "rtpmux://{hop_addr}", rtp_mux = {{ header_key = "{HEADER_KEY}" }} }}
+"hop" = {{ address = "rtpmux://{hop_host}", rtp_mux = {{ header_key = "{HEADER_KEY}", ports = {{ interactive = {hop_port}, bulk = {hop_bulk_port} }} }} }}
 
 [access_server.stream.conn_selector]
 "default" = {{ chains = [ {{ weight = 1, chain = ["hop"] }} ], probe_rtt = false, active_chains = 1 }}
@@ -536,24 +545,39 @@ destination = "tcp://{echo}"
 conn_selector = "default"
 
 [[proxy_server.rtp_mux_server]]
-listen_addr = "127.0.0.1:{proxy_port}"
+listen_host = "{proxy_host}"
 allow_loopback = true
-rtp_mux = {{ header_key = "{HEADER_KEY}" }}
+rtp_mux = {{ header_key = "{HEADER_KEY}", ports = {{ interactive = {proxy_port}, bulk = {proxy_bulk_port} }} }}
 "#,
+        hop_host = hop_addr.ip(),
+        hop_port = hop_addr.port(),
+        hop_bulk_port = hop_bulk.port(),
+        proxy_host = proxy_addr.ip(),
         proxy_port = proxy_addr.port(),
+        proxy_bulk_port = proxy_bulk,
     )
 }
 
 fn write_chain_config(
     dir: &Path,
     hop_addr: SocketAddr,
+    hop_bulk: SocketAddr,
     proxy_addr: SocketAddr,
+    proxy_bulk: u16,
     access_port: u16,
     echo: SocketAddr,
 ) -> PathBuf {
     write_config_text(
         dir,
-        chain_config_text(hop_addr, proxy_addr, access_port, echo, None),
+        chain_config_text(
+            hop_addr,
+            hop_bulk,
+            proxy_addr,
+            proxy_bulk,
+            access_port,
+            echo,
+            None,
+        ),
     )
 }
 
@@ -562,13 +586,23 @@ fn write_chain_config(
 fn write_pooled_chain_config(
     dir: &Path,
     hop_addr: SocketAddr,
+    hop_bulk: SocketAddr,
     proxy_addr: SocketAddr,
+    proxy_bulk: u16,
     access_port: u16,
     echo: SocketAddr,
 ) -> PathBuf {
     write_config_text(
         dir,
-        chain_config_text(hop_addr, proxy_addr, access_port, echo, Some("hop")),
+        chain_config_text(
+            hop_addr,
+            hop_bulk,
+            proxy_addr,
+            proxy_bulk,
+            access_port,
+            echo,
+            Some("hop"),
+        ),
     )
 }
 
@@ -624,15 +658,36 @@ async fn start_chain_inner(
     pool: bool,
     monitor_port: Option<u16>,
 ) -> (ChainHandle, Option<SocketAddr>) {
-    let (proxy_port, _proxy_bulk) = alloc_adjacent_udp_pair();
+    let (proxy_port, proxy_bulk) = alloc_adjacent_udp_pair();
     let proxy_addr = localhost(proxy_port);
-    let hop = ImpairedHop::spawn(proxy_addr, &regime.c2s(extra_owd), &regime.s2c(extra_owd));
+    let hop = ImpairedHop::spawn(
+        proxy_addr,
+        localhost(proxy_bulk),
+        &regime.c2s(extra_owd),
+        &regime.s2c(extra_owd),
+    );
     let access_port = alloc_tcp_port();
     let dir = unique_temp_dir(tag);
     let path = if pool {
-        write_pooled_chain_config(&dir, hop.client_addr, proxy_addr, access_port, echo)
+        write_pooled_chain_config(
+            &dir,
+            hop.client_addr,
+            hop.bulk_client_addr,
+            proxy_addr,
+            proxy_bulk,
+            access_port,
+            echo,
+        )
     } else {
-        write_chain_config(&dir, hop.client_addr, proxy_addr, access_port, echo)
+        write_chain_config(
+            &dir,
+            hop.client_addr,
+            hop.bulk_client_addr,
+            proxy_addr,
+            proxy_bulk,
+            access_port,
+            echo,
+        )
     };
 
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_proxy"));
@@ -785,6 +840,7 @@ async fn start_direct(regime: &Regime, extra_owd: Duration, echo: SocketAddr) ->
     .await
     .expect("bind the direct rtp_mux server");
     let server_addr = server.listener().local_addr();
+    let server_bulk = server.bulk_listener().local_addr();
     let relay_mode = Arc::new(std::sync::atomic::AtomicU8::new(IN_PROCESS_ECHO));
     let server_relay_mode = Arc::clone(&relay_mode);
     let handler_scope = scope.clone();
@@ -817,7 +873,12 @@ async fn start_direct(regime: &Regime, extra_owd: Duration, echo: SocketAddr) ->
             .await;
     });
 
-    let hop = ImpairedHop::spawn(server_addr, &regime.c2s(extra_owd), &regime.s2c(extra_owd));
+    let hop = ImpairedHop::spawn(
+        server_addr,
+        server_bulk,
+        &regime.c2s(extra_owd),
+        &regime.s2c(extra_owd),
+    );
 
     let bind: rtp_mux::BindSelector = Arc::new(|_addr: SocketAddr| localhost(0));
     let (connector, driver) = RtpMuxConnector::with_config(
@@ -880,13 +941,18 @@ struct ProtoServerHandle {
 
 /// The config for the `direct_proto` arm: `proxy_server` listeners only, and
 /// no access server at all.
-fn write_proto_config(dir: &Path, proxy_addr: SocketAddr, probe_port: u16) -> PathBuf {
+fn write_proto_config(
+    dir: &Path,
+    proxy_addr: SocketAddr,
+    proxy_bulk: u16,
+    probe_port: u16,
+) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let config = format!(
         r#"[[proxy_server.rtp_mux_server]]
-listen_addr = "127.0.0.1:{proxy_port}"
+listen_host = "{proxy_host}"
 allow_loopback = true
-rtp_mux = {{ header_key = "{HEADER_KEY}" }}
+rtp_mux = {{ header_key = "{HEADER_KEY}", ports = {{ interactive = {proxy_port}, bulk = {proxy_bulk} }} }}
 
 # Process-readiness probe only; see `ProtoServerHandle`.
 [[proxy_server.tcp_server]]
@@ -894,7 +960,9 @@ listen_addr = "127.0.0.1:{probe_port}"
 allow_loopback = true
 tcp = {{ header_key = "{HEADER_KEY}" }}
 "#,
+        proxy_host = proxy_addr.ip(),
         proxy_port = proxy_addr.port(),
+        proxy_bulk = proxy_bulk,
     );
     let path = dir.join("config.toml");
     std::fs::write(&path, config).unwrap();
@@ -910,12 +978,17 @@ async fn start_proto_server(
     extra_owd: Duration,
     proto: &ProtoClient,
 ) -> ProtoServerHandle {
-    let (proxy_port, _proxy_bulk) = alloc_adjacent_udp_pair();
+    let (proxy_port, proxy_bulk) = alloc_adjacent_udp_pair();
     let proxy_addr = localhost(proxy_port);
-    let hop = ImpairedHop::spawn(proxy_addr, &regime.c2s(extra_owd), &regime.s2c(extra_owd));
+    let hop = ImpairedHop::spawn(
+        proxy_addr,
+        localhost(proxy_bulk),
+        &regime.c2s(extra_owd),
+        &regime.s2c(extra_owd),
+    );
     let probe_port = alloc_tcp_port();
     let dir = unique_temp_dir(tag);
-    let path = write_proto_config(&dir, proxy_addr, probe_port);
+    let path = write_proto_config(&dir, proxy_addr, proxy_bulk, probe_port);
 
     let child = tokio::process::Command::new(env!("CARGO_BIN_EXE_proxy"))
         .arg(&path)

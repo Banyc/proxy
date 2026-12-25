@@ -1,6 +1,9 @@
 #![allow(clippy::disallowed_methods)]
+use super::ReverseTunnelTransport;
 use super::initiator::initiator_transport;
 use super::*;
+use crate::route::RouteChain;
+use crate::stream_proto::streams::rtp_mux::RtpMuxPorts;
 use ae::anti_replay::{ReplayValidator, TimeValidator};
 use bytes::BytesMut;
 use common::{
@@ -11,7 +14,7 @@ use common::{
     loading::{self, Serve},
     notify::Notify,
     proxy_runtime::{
-        addr::{ReverseTunnelTransport, RouteAddr, RouteAddrStr},
+        addr::RouteAddr,
         client::{
             stream,
             udp::{ProbeFlowEnd, UdpProxyClient, probe_rtt},
@@ -20,7 +23,7 @@ use common::{
         connect::udp::UdpConnector,
         context::{Runtime, StreamRuntime, UdpRuntime},
     },
-    route::{HopConfig, ProbeRtt, RouteChain},
+    route::ProbeRtt,
     stream_runtime::pool::StreamConnPool,
     udp_runtime::PACKET_BUFFER_LENGTH,
 };
@@ -118,15 +121,12 @@ fn config_has_no_destination_field() {
     let config: ReverseTunnelConfig = serde_json::from_str(
             r#"{
                 "initiator": [{ "name": "private-a", "responder_addr": "tcp://127.0.0.1:7000", "tcp": { "header_key": "aGVsbG8" } }],
-                "responder": [{ "listen_addr": "rtpmux://127.0.0.1:7000", "rtp_mux": { "header_key": "aGVsbG8" } }]
+                "responder": [{ "listen_addr": "rtpmux://127.0.0.1", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }]
             }"#,
         )
         .unwrap();
     assert_eq!(config.initiator[0].name.as_ref(), "private-a");
-    assert_eq!(
-        config.responder[0].listen_addr.0.protocol.as_ref(),
-        "rtpmux"
-    );
+    assert_eq!(config.responder[0].listen_addr.protocol(), "rtpmux");
 }
 
 #[test]
@@ -152,7 +152,7 @@ fn responder_rejects_payload_key() {
 #[test]
 fn reverse_tunnel_rejects_removed_fec_option() {
     let error = serde_json::from_str::<ReverseTunnelConfig>(
-            r#"{ "initiator": [{ "name": "private-a", "responder_addr": "rtpmux://127.0.0.1:7000", "rtp_mux": { "header_key": "aGVsbG8", "fec": true } }], "responder": [{ "listen_addr": "rtpmux://127.0.0.1:7000", "rtp_mux": { "header_key": "aGVsbG8" } }] }"#,
+            r#"{ "initiator": [{ "name": "private-a", "responder_addr": "rtpmux://127.0.0.1", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 }, "fec": true } }], "responder": [{ "listen_addr": "rtpmux://127.0.0.1", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }] }"#,
         )
         .unwrap_err();
     assert!(error.to_string().contains("fec"), "{error}");
@@ -165,7 +165,7 @@ fn reverse_tunnel_configs_require_a_protocol_block_matching_the_address() {
     );
     assert!(old_flat.is_err(), "old flat keys must be rejected");
     let mismatch = serde_json::from_str::<ReverseTunnelConfig>(
-        r#"{ "responder": [{ "listen_addr": "rtpmux://127.0.0.1:7000", "tcp": { "header_key": "aGVsbG8" } }] }"#,
+        r#"{ "responder": [{ "listen_addr": "rtpmux://127.0.0.1", "tcp": { "header_key": "aGVsbG8" } }] }"#,
     );
     let message = mismatch.unwrap_err().to_string();
     assert!(message.contains("rtp_mux"), "{message}");
@@ -179,23 +179,41 @@ fn reverse_tunnel_configs_require_a_protocol_block_matching_the_address() {
 }
 
 #[test]
-fn reverse_tunnel_bulk_port_is_per_endpoint() {
+fn reverse_tunnel_ports_are_explicit_and_host_only() {
     let config: ReverseTunnelConfig = serde_json::from_str(
         r#"{
-            "initiator": [{ "name": "private-a", "responder_addr": "rtpmux://127.0.0.1:7000", "rtp_mux": { "header_key": "aGVsbG8", "bulk_port": 123 } }],
-            "responder": [{ "listen_addr": "rtpmux://127.0.0.1:7000", "rtp_mux": { "header_key": "aGVsbG8", "bulk_port": 123 } }]
+            "initiator": [{ "name": "private-a", "responder_addr": "rtpmux://127.0.0.1", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }],
+            "responder": [{ "listen_addr": "rtpmux://127.0.0.1", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }]
         }"#,
     )
     .unwrap();
+    assert_eq!(config.initiator[0].protocol.interactive_port(), Some(7000));
     assert_eq!(config.initiator[0].protocol.bulk_port(), Some(123));
+    assert_eq!(config.responder[0].protocol.interactive_port(), Some(7000));
     assert_eq!(config.responder[0].protocol.bulk_port(), Some(123));
-    let tcp_bulk = serde_json::from_str::<ReverseTunnelConfig>(
-        r#"{ "initiator": [{ "name": "private-a", "responder_addr": "tcp://127.0.0.1:7000", "tcp": { "header_key": "aGVsbG8", "bulk_port": 123 } }] }"#,
-    );
-    assert!(
-        tcp_bulk.is_err(),
-        "tcp reverse tunnel must reject the rtp_mux bulk_port option"
-    );
+    for bad in [
+        r#"{ "initiator": [{ "name": "private-a", "responder_addr": "rtpmux://127.0.0.1:7000", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }] }"#,
+        r#"{ "initiator": [{ "name": "private-a", "responder_addr": "rtpmux://127.0.0.1", "rtp_mux": { "header_key": "aGVsbG8" } }] }"#,
+        r#"{ "initiator": [{ "name": "private-a", "responder_addr": "rtpmux://127.0.0.1", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 7000 } } }] }"#,
+        r#"{ "responder": [{ "listen_addr": "rtpmux://127.0.0.1:7000", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }] }"#,
+        r#"{ "initiator": [{ "name": "private-a", "responder_addr": "tcp://127.0.0.1:7000", "tcp": { "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }] }"#,
+    ] {
+        assert!(
+            serde_json::from_str::<ReverseTunnelConfig>(bad).is_err(),
+            "invalid reverse-tunnel ports config must be rejected: {bad}"
+        );
+    }
+}
+
+fn free_udp_port_pair() -> (u16, u16) {
+    let a = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let b = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let pa = a.local_addr().unwrap().port();
+    let pb = b.local_addr().unwrap().port();
+    assert_ne!(pa, pb);
+    drop(a);
+    drop(b);
+    (pa, pb)
 }
 
 fn initiator_config(
@@ -204,13 +222,17 @@ fn initiator_config(
     header_key: ConfigBuilder,
     payload_key: Option<ConfigBuilder>,
 ) -> ReverseTunnelInitiatorConfig {
-    let protocol = match responder_addr.protocol.as_ref() {
-        "rtpmux" => ReverseTunnelInitiatorProtocol::RtpMux {
-            header_key,
-            payload_key,
-            zero_nonce_prefix: false,
-            bulk_port: None,
-        },
+    let protocol = match responder_addr.protocol() {
+        "rtpmux" => {
+            let interactive = responder_addr.address().port();
+            let ports = RtpMuxPorts::new(interactive, interactive + 1).unwrap();
+            ReverseTunnelInitiatorProtocol::RtpMux {
+                header_key,
+                payload_key,
+                zero_nonce_prefix: false,
+                ports,
+            }
+        }
         _ => ReverseTunnelInitiatorProtocol::Tcp {
             header_key,
             payload_key,
@@ -218,7 +240,7 @@ fn initiator_config(
     };
     ReverseTunnelInitiatorConfig {
         name: name.into(),
-        responder_addr: RouteAddrStr(responder_addr),
+        responder_addr,
         allow_loopback: true,
         protocol,
     }
@@ -440,10 +462,10 @@ async fn verify_reverse_proxy_hop_with_payload(transport: ReverseTunnelTransport
         initiator.serve(rx).await.unwrap();
     });
     let origin_addr = origin(&mut scope).await;
-    let reverse_addr: RouteAddr = format!("{}://private-a", transport.protocol())
-        .parse()
-        .unwrap();
-    let chain = [HopConfig::new(
+    let reverse_addr: RouteAddr =
+        crate::reverse_tunnel::parse_reverse_tunnel_addr(transport.protocol(), "private-a")
+            .unwrap();
+    let chain = [crate::reverse_tunnel::hop_config(
         None,
         reverse_addr,
         header_crypto.clone(),
@@ -553,9 +575,9 @@ async fn verify_reverse_udp_proxy_hop(
             origin.send_to(response, peer).await.unwrap();
         }
     });
-    let reverse_addr: RouteAddr = format!("{}://private-udp", transport.protocol())
-        .parse()
-        .unwrap();
+    let reverse_addr: RouteAddr =
+        crate::reverse_tunnel::parse_reverse_tunnel_addr(transport.protocol(), "private-udp")
+            .unwrap();
     let mut chain = Vec::new();
     if behind_regular_udp_hop {
         let first_header_crypto = tokio_chacha20::config::Config::new([9; 32].into());
@@ -576,16 +598,19 @@ async fn verify_reverse_udp_proxy_hop(
             server.serve(rx).await.unwrap();
         });
         chain.push(
-            HopConfig::new(
+            crate::udp_proto::hop_config(
                 None,
-                RouteAddr::udp(server_addr.into()),
+                RouteAddr::from_parts("udp", server_addr.into()),
                 first_header_crypto,
                 Some(first_payload_crypto),
             )
             .unwrap(),
         );
     }
-    chain.push(HopConfig::new(None, reverse_addr, header_crypto, Some(payload_crypto)).unwrap());
+    chain.push(
+        crate::reverse_tunnel::hop_config(None, reverse_addr, header_crypto, Some(payload_crypto))
+            .unwrap(),
+    );
     let chain: Arc<RouteChain> = chain.into();
     scope
         .run(async {
@@ -663,9 +688,9 @@ async fn rtp_reverse_tunnel_probe_closes_the_flow_promptly() {
         let (_tx, rx) = loading::replace_conn_handler_channel();
         initiator.serve(rx).await.unwrap();
     });
-    let chain: Arc<RouteChain> = Arc::from([HopConfig::new(
+    let chain: Arc<RouteChain> = Arc::from([crate::reverse_tunnel::hop_config(
         None,
-        "revtunrtp://private-udp".parse().unwrap(),
+        crate::reverse_tunnel::parse_reverse_tunnel_addr("revtunrtp", "private-udp").unwrap(),
         crypto,
         None,
     )
@@ -759,10 +784,10 @@ async fn verify_reverse_proxy_hop(transport: ReverseTunnelTransport) {
         initiator.serve(rx).await.unwrap();
     });
     let origin_addr = origin(&mut scope).await;
-    let reverse_addr: RouteAddr = format!("{}://private-a", transport.protocol())
-        .parse()
-        .unwrap();
-    let chain = [HopConfig::new(None, reverse_addr, crypto, None).unwrap()];
+    let reverse_addr: RouteAddr =
+        crate::reverse_tunnel::parse_reverse_tunnel_addr(transport.protocol(), "private-a")
+            .unwrap();
+    let chain = [crate::reverse_tunnel::hop_config(None, reverse_addr, crypto, None).unwrap()];
     let destination: RouteAddr = format!("tcp://{origin_addr}").parse().unwrap();
     scope
         .run(async {
@@ -1026,17 +1051,30 @@ async fn prepare_reports_duplicate_keys_and_binds_both_responder_transports() {
                 "{err}"
             );
 
-            let responder = |addr: &str| ReverseTunnelResponderConfig {
-                listen_addr: RouteAddrStr(addr.parse().unwrap()),
+            let tcp_responder = |addr: &str| ReverseTunnelResponderConfig {
+                listen_addr: addr.parse().unwrap(),
                 protocol: ReverseTunnelResponderProtocol::Tcp {
                     header_key: header_key(),
                 },
             };
+            let rtp_responder = |ports: RtpMuxPorts| {
+                let listen_addr = format!("rtpmux://127.0.0.1:{}", ports.interactive_port())
+                    .parse()
+                    .unwrap();
+                ReverseTunnelResponderConfig {
+                    listen_addr,
+                    protocol: ReverseTunnelResponderProtocol::RtpMux {
+                        header_key: header_key(),
+                        zero_nonce_prefix: false,
+                        ports,
+                    },
+                }
+            };
             let dup_responders = ReverseTunnelConfig {
                 initiator: vec![],
                 responder: vec![
-                    responder("tcp://127.0.0.1:0"),
-                    responder("tcp://127.0.0.1:0"),
+                    tcp_responder("tcp://127.0.0.1:0"),
+                    tcp_responder("tcp://127.0.0.1:0"),
                 ],
             };
             let err = match prepare(dup_responders, &snapshot, runtime.clone()).await {
@@ -1048,15 +1086,22 @@ async fn prepare_reports_duplicate_keys_and_binds_both_responder_transports() {
                 "{err}"
             );
 
-            for listen in ["tcp://127.0.0.1:0", "rtpmux://127.0.0.1:0"] {
-                let config = ReverseTunnelConfig {
-                    initiator: vec![],
-                    responder: vec![responder(listen)],
-                };
-                prepare(config, &snapshot, runtime.clone())
-                    .await
-                    .unwrap_or_else(|e| panic!("prepare failed for {listen}: {e}"));
-            }
+            let tcp_config = ReverseTunnelConfig {
+                initiator: vec![],
+                responder: vec![tcp_responder("tcp://127.0.0.1:0")],
+            };
+            prepare(tcp_config, &snapshot, runtime.clone())
+                .await
+                .expect("tcp responder prepare");
+            let (interactive, bulk) = free_udp_port_pair();
+            let ports = RtpMuxPorts::new(interactive, bulk).unwrap();
+            let rtp_config = ReverseTunnelConfig {
+                initiator: vec![],
+                responder: vec![rtp_responder(ports)],
+            };
+            prepare(rtp_config, &snapshot, runtime.clone())
+                .await
+                .expect("rtp responder prepare");
         })
         .await;
 }
@@ -1268,18 +1313,22 @@ async fn loader_commit_spawns_then_replaces_servers_and_shuts_down() {
         )],
         responder: vec![
             ReverseTunnelResponderConfig {
-                listen_addr: RouteAddrStr("tcp://127.0.0.1:0".parse().unwrap()),
+                listen_addr: "tcp://127.0.0.1:0".parse().unwrap(),
                 protocol: ReverseTunnelResponderProtocol::Tcp {
                     header_key: ConfigBuilder("aGVsbG8".into()),
                 },
             },
-            ReverseTunnelResponderConfig {
-                listen_addr: RouteAddrStr("rtpmux://127.0.0.1:0".parse().unwrap()),
-                protocol: ReverseTunnelResponderProtocol::RtpMux {
-                    header_key: ConfigBuilder("aGVsbG8".into()),
-                    zero_nonce_prefix: false,
-                    bulk_port: None,
-                },
+            {
+                let (interactive, bulk) = free_udp_port_pair();
+                let ports = RtpMuxPorts::new(interactive, bulk).unwrap();
+                ReverseTunnelResponderConfig {
+                    listen_addr: format!("rtpmux://127.0.0.1:{interactive}").parse().unwrap(),
+                    protocol: ReverseTunnelResponderProtocol::RtpMux {
+                        header_key: ConfigBuilder("aGVsbG8".into()),
+                        zero_nonce_prefix: false,
+                        ports,
+                    },
+                }
             },
         ],
     };
@@ -1337,14 +1386,19 @@ async fn a_responder_bind_failure_is_reported_by_prepare() {
     // UDP socket), then try to prepare a responder on exactly that address.
     let occupant = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let occupied = occupant.local_addr().unwrap();
+    let (_free_interactive, free_bulk) = free_udp_port_pair();
+    let occupied_port = occupied.port();
+    let ports = RtpMuxPorts::new(occupied_port, free_bulk).unwrap();
     let config = ReverseTunnelConfig {
         initiator: vec![],
         responder: vec![ReverseTunnelResponderConfig {
-            listen_addr: RouteAddrStr(format!("rtpmux://{occupied}").parse().unwrap()),
+            listen_addr: format!("rtpmux://127.0.0.1:{occupied_port}")
+                .parse()
+                .unwrap(),
             protocol: ReverseTunnelResponderProtocol::RtpMux {
                 header_key: ConfigBuilder("aGVsbG8".into()),
                 zero_nonce_prefix: false,
-                bulk_port: None,
+                ports,
             },
         }],
     };

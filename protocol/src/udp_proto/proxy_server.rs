@@ -72,10 +72,6 @@ impl loading::Build for UdpProxyServerBuilder {
                 .map_err(|e| UdpProxyBuildError::SpeedLimit(e.to_string()))?,
         ))
     }
-
-    fn key(&self) -> &Arc<str> {
-        &self.config.listen_addr
-    }
 }
 #[derive(Debug, Error)]
 pub enum UdpProxyServerBuildError {
@@ -171,5 +167,11 @@ mod config_tests {
             .is_err(),
             "udp must reject the rtp/rtp_mux nonce option"
         );
+    }
+}
+
+impl loading::ReloadIdentity for UdpProxyServerBuilder {
+    fn reload_identity(&self) -> Arc<str> {
+        self.config.listen_addr.clone()
     }
 }

@@ -16,15 +16,15 @@ use common::{
         context::{Runtime, StreamRuntime, UdpRuntime},
         metrics::{stream::StreamSessionTable, udp::UdpSessionTable},
     },
-    route::HopConfig,
     session::SessionSpawner,
-    stream_runtime::pool::{StreamConnPool, StreamPoolBuilder},
+    stream_runtime::pool::StreamConnPool,
 };
 use config::ReadConfig;
 use protocol::{
     access_server::{self},
     proxy_server::{ProxyServerConfig, ProxyServerLoader, ProxyServerLoaderSnapshot},
     reverse_tunnel::{ReverseTunnelConfig, ReverseTunnelLoader, ReverseTunnelLoaderSnapshot},
+    route::{HopConfig, HopProtocolConfig, StreamPoolBuilder},
     stream_proto::connect::build_concrete_stream_connector_table,
 };
 use rtp::cc::CcSignalHub;
@@ -484,7 +484,7 @@ mod tests {
         );
         assert!(matches!(
             config.stream.upstream.get("rtpmux1").map(|h| &h.protocol),
-            Some(common::route::HopProtocolConfig::RtpMux(_))
+            Some(HopProtocolConfig::RtpMux(_))
         ));
     }
 

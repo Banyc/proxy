@@ -24,12 +24,12 @@ use common::{
         connect::udp::UdpConnector,
         context::{StreamRuntime, UdpRuntime},
     },
-    route::{
-        HopConfig, ProbeFutures, ProbeRtt, RouteAction, RouteSelector, RouteTable, RouteTableEntry,
-        WeightedRouteChain,
-    },
+    route::{ProbeFutures, ProbeRtt},
     session::SessionSpawner,
     stream_runtime::pool::StreamConnPool,
+};
+use protocol::route::{
+    HopConfig, RouteAction, RouteSelector, RouteTable, RouteTableEntry, WeightedRouteChain,
 };
 use protocol::{
     socks5::{
@@ -205,12 +205,9 @@ async fn spawn_guarded_tcp_proxy(tasks: &mut Tasks) -> HopConfig {
         let _set_conn_handler_tx = set_conn_handler_tx;
         server.serve(set_conn_handler_rx).await.unwrap();
     });
-    HopConfig::new(
+    protocol::stream_proto::streams::tcp::hop_config(
         None,
-        RouteAddr {
-            address: addr.into(),
-            protocol: ConcreteStreamType::Tcp.to_string().into(),
-        },
+        RouteAddr::from_parts(ConcreteStreamType::Tcp.to_string(), addr.into()),
         crypto,
         None,
     )
@@ -250,10 +247,7 @@ async fn spawn_tcp_greet(tasks: &mut Tasks, req: &[u8], resp: &[u8], accepts: us
             result.unwrap();
         }
     });
-    RouteAddr {
-        address: addr.into(),
-        protocol: ConcreteStreamType::Tcp.to_string().into(),
-    }
+    RouteAddr::from_parts(ConcreteStreamType::Tcp.to_string(), addr.into())
 }
 
 async fn socks5_negotiate_no_auth(stream: &mut TcpStream) {
@@ -302,7 +296,7 @@ async fn socks5_tcp_direct_relays_bytes_byte_exact() {
 
     let mut stream = TcpStream::connect(server_addr).await.unwrap();
     socks5_negotiate_no_auth(&mut stream).await;
-    let response = socks5_connect(&mut stream, greet.address.clone()).await;
+    let response = socks5_connect(&mut stream, greet.address().clone()).await;
     assert_eq!(
         response.reply,
         Reply::Succeeded,
@@ -422,7 +416,7 @@ async fn socks5_tcp_routes_through_a_configured_proxy_chain() {
     let stream_context = stream_context(&mut tasks);
     let hop = spawn_guarded_tcp_proxy(&mut tasks).await;
     let mut probes = ProbeFutures::new();
-    let tracer: Arc<dyn ProbeRtt + Send + Sync> =
+    let tracer: Arc<dyn ProbeRtt<HopConfig> + Send + Sync> =
         Arc::new(StreamTracer::new(stream_context.clone()));
     let selector = RouteSelector::new(
         vec![WeightedRouteChain {
@@ -455,7 +449,7 @@ async fn socks5_tcp_routes_through_a_configured_proxy_chain() {
 
     let mut stream = TcpStream::connect(server_addr).await.unwrap();
     socks5_negotiate_no_auth(&mut stream).await;
-    let response = socks5_connect(&mut stream, greet.address.clone()).await;
+    let response = socks5_connect(&mut stream, greet.address().clone()).await;
     assert_eq!(
         response.reply,
         Reply::Succeeded,
@@ -508,7 +502,7 @@ async fn socks5_tcp_requires_the_configured_username_password() {
         .unwrap();
     let auth = UsernamePasswordResponse::decode(&mut stream).await.unwrap();
     assert_eq!(auth.status, UsernamePasswordStatus::Success);
-    let response = socks5_connect(&mut stream, greet.address.clone()).await;
+    let response = socks5_connect(&mut stream, greet.address().clone()).await;
     assert_eq!(response.reply, Reply::Succeeded);
     stream.write_all(req_msg).await.unwrap();
     read_exact_response(&mut stream, resp_msg).await;

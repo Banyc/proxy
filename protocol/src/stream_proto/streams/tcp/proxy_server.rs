@@ -157,10 +157,6 @@ impl loading::Build for TcpProxyServerBuilder {
     fn build_conn_handler(self) -> Result<Self::ConnHandler, Self::Err> {
         self.inner.build().map_err(|e| e.into())
     }
-
-    fn key(&self) -> &Arc<str> {
-        &self.listen_addr
-    }
 }
 #[derive(Debug, Error)]
 pub enum TcpProxyServerBuildError {
@@ -300,10 +296,7 @@ mod tests {
                 .await
                 .unwrap();
             let header = StreamRequestHeader {
-                upstream: Some(RouteAddr {
-                    address: origin_addr.into(),
-                    protocol: TCP_STREAM_TYPE.into(),
-                }),
+                upstream: Some(RouteAddr::from_parts(TCP_STREAM_TYPE, origin_addr.into())),
             };
             write_header_async(&mut stream, &header, *crypto.key())
                 .await
@@ -348,5 +341,11 @@ mod config_tests {
             .is_err(),
             "flat listener keys must be rejected"
         );
+    }
+}
+
+impl loading::ReloadIdentity for TcpProxyServerBuilder {
+    fn reload_identity(&self) -> Arc<str> {
+        self.listen_addr.clone()
     }
 }

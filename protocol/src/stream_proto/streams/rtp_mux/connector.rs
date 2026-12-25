@@ -75,7 +75,10 @@ impl RtpMuxConnector {
         let changed = {
             let mut ports = self.bulk_ports.write().unwrap();
             match bulk_port {
-                Some(port) => ports.insert(addr, port) != Some(port),
+                Some(port) => match ports.insert(addr, port) {
+                    Some(old) => old != port,
+                    None => false,
+                },
                 None => ports.remove(&addr).is_some(),
             }
         };
@@ -91,14 +94,24 @@ impl StreamConnect for RtpMuxConnector {
         addr: SocketAddr,
         obfuscation: StreamObfuscation,
     ) -> io::Result<Box<dyn IoConnection>> {
-        self.remember_bulk_port(addr, obfuscation.rtp_mux_bulk_port);
+        let (ports, zero_nonce_prefix) =
+            crate::stream_proto::streams::rtp_mux::decode_rtp_mux_dial_params(
+                &obfuscation.route_params,
+            )
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "missing rtp_mux dial parameters",
+                )
+            })?;
+        self.remember_bulk_port(addr, Some(ports.bulk_port()));
         let mut stream = self
             .inner
             .connect_stream_with_lane_and_obfuscation(
                 addr,
                 LaneClass::Interactive,
                 obfuscation.key.map(::rtp_mux::ObfuscationKey::from_bytes),
-                Some(obfuscation.zero_nonce_prefix),
+                Some(zero_nonce_prefix),
             )
             .await?;
         write_flow_kind(&mut stream, MuxFlowKind::Stream).await?;
@@ -127,14 +140,24 @@ impl UdpMuxDialer for RtpMuxConnector {
         addr: SocketAddr,
         obfuscation: StreamObfuscation,
     ) -> io::Result<UdpConnection> {
-        self.remember_bulk_port(addr, obfuscation.rtp_mux_bulk_port);
+        let (ports, zero_nonce_prefix) =
+            crate::stream_proto::streams::rtp_mux::decode_rtp_mux_dial_params(
+                &obfuscation.route_params,
+            )
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "missing rtp_mux dial parameters",
+                )
+            })?;
+        self.remember_bulk_port(addr, Some(ports.bulk_port()));
         let mut stream = self
             .inner
             .connect_stream_with_lane_and_obfuscation(
                 addr,
                 LaneClass::Interactive,
                 obfuscation.key.map(::rtp_mux::ObfuscationKey::from_bytes),
-                Some(obfuscation.zero_nonce_prefix),
+                Some(zero_nonce_prefix),
             )
             .await?;
         write_flow_kind(&mut stream, MuxFlowKind::Udp).await?;

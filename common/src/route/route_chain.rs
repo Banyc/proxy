@@ -12,19 +12,19 @@ use tokio_util::sync::CancellationToken;
 use crate::{config::SharableConfig, header::route::RouteRequest, proxy_runtime::addr::RouteAddr};
 
 use super::{
-    HopConfig, HopConfigBuildError, ProbeFutures, ProbeRtt, Registries, prober::probe_task,
-    rtt_stats::RttStats,
+    HopConfig, HopConfigBuildError, ProbeFutures, ProbeRtt, Registries, RouteHop,
+    prober::probe_task, rtt_stats::RttStats,
 };
 
 pub const PROBE_ROUND_INTERVAL: Duration = Duration::from_secs(30);
 
-pub type RouteChain = [HopConfig];
+pub type RouteChain<H = HopConfig> = [H];
 
 /// # Panic
 ///
 /// `nodes` must not be empty.
-pub fn convert_proxies_to_header_crypto_pairs(
-    nodes: &RouteChain,
+pub fn convert_proxies_to_header_crypto_pairs<H: RouteHop>(
+    nodes: &[H],
     destination: Option<RouteAddr>,
 ) -> Vec<(RouteRequest<RouteAddr>, &tokio_chacha20::config::Config)> {
     assert!(!nodes.is_empty());
@@ -33,7 +33,7 @@ pub fn convert_proxies_to_header_crypto_pairs(
             let node = &nodes[i];
             let next_node = &nodes[i + 1];
             let route_req = RouteRequest {
-                upstream: Some(next_node.address.clone()),
+                upstream: Some(next_node.address().clone()),
             };
             (route_req, node.header_crypto())
         })
@@ -47,19 +47,19 @@ pub fn convert_proxies_to_header_crypto_pairs(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WeightedRouteChainBuilder {
+pub struct WeightedRouteChainBuilder<H: RouteHop = HopConfig> {
     pub weight: usize,
-    pub chain: Vec<SharableConfig<HopConfig>>,
+    pub chain: Vec<SharableConfig<H>>,
 }
-impl WeightedRouteChainBuilder {
+impl<H: RouteHop> WeightedRouteChainBuilder<H> {
     pub fn resolve(
         self,
-        registries: &Registries<'_>,
-    ) -> Result<WeightedRouteChain, WeightedRouteChainBuildError> {
+        registries: &Registries<'_, H>,
+    ) -> Result<WeightedRouteChain<H>, WeightedRouteChainBuildError> {
         let chain = self
             .chain
             .into_iter()
-            .map(|c| -> Result<HopConfig, WeightedRouteChainBuildError> {
+            .map(|c| -> Result<H, WeightedRouteChainBuildError> {
                 match c {
                     SharableConfig::SharingKey(k) => {
                         let mut conn = registries.conn.get(&k).cloned().ok_or(
@@ -67,7 +67,7 @@ impl WeightedRouteChainBuilder {
                         )?;
                         // Keep the config key as the conn's name so chain
                         // logs print the name instead of the raw address.
-                        conn.name = Some(k);
+                        conn.set_name(k);
                         Ok(conn)
                     }
                     SharableConfig::Private(c) => Ok(c),
@@ -88,9 +88,9 @@ pub enum WeightedRouteChainBuildError {
     ProxyServerKeyNotFound(Arc<str>),
 }
 #[derive(Debug)]
-pub struct WeightedRouteChain {
+pub struct WeightedRouteChain<H: RouteHop = HopConfig> {
     pub weight: usize,
-    pub chain: Arc<RouteChain>,
+    pub chain: Arc<[H]>,
 }
 
 /// A chain's probe-generation state.
@@ -128,8 +128,8 @@ impl ProbeTaskState {
 }
 
 #[derive(Debug)]
-pub struct GaugedRouteChain {
-    weighted: WeightedRouteChain,
+pub struct GaugedRouteChain<H: RouteHop = HopConfig> {
+    weighted: WeightedRouteChain<H>,
     rtt_stats: Arc<RwLock<RttStats>>,
     loss: Arc<RwLock<Option<f64>>>,
     #[cfg(test)]
@@ -137,7 +137,7 @@ pub struct GaugedRouteChain {
     #[cfg(test)]
     probe_state_tx: watch::Sender<ProbeTaskState>,
 }
-impl GaugedRouteChain {
+impl<H: RouteHop> GaugedRouteChain<H> {
     /// Return the chain handle.
     ///
     /// The probe future is collected into the caller-owned [`ProbeFutures`]
@@ -149,8 +149,8 @@ impl GaugedRouteChain {
     /// build additionally keeps a `probe_state` watch receiver so a test can
     /// inject a generation state; no non-test build observes one.
     pub fn new(
-        weighted: WeightedRouteChain,
-        tracer: Option<Arc<dyn ProbeRtt + Send + Sync>>,
+        weighted: WeightedRouteChain<H>,
+        tracer: Option<Arc<dyn ProbeRtt<H> + Send + Sync>>,
         cancellation: CancellationToken,
         probes: &mut ProbeFutures,
     ) -> Self {
@@ -197,7 +197,7 @@ impl GaugedRouteChain {
         }
     }
 
-    pub fn weighted(&self) -> &WeightedRouteChain {
+    pub fn weighted(&self) -> &WeightedRouteChain<H> {
         &self.weighted
     }
 
