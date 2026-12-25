@@ -525,7 +525,7 @@ mod tests {
             session_table: None,
             pool: Swap::new(StreamConnPool::empty()),
             connector_table: Arc::new(StreamConnectorTable::new(
-                connector_config_cell(ConnectorConfig::default()).0.bind,
+                connector_config_cell(ConnectorConfig::default()).0,
                 connectors,
             )),
             replay_validator: Arc::new(ReplayValidator::new(

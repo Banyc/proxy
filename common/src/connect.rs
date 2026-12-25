@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, RwLock};
 
@@ -9,81 +8,15 @@ use crate::{
     notify::Notify,
 };
 
-/// One rtp_mux bulk-port override: an interactive destination port mapped to
-/// the port its bulk lane dials.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct RtpMuxBulkPort {
-    pub interactive: u16,
-    pub bulk: u16,
-}
-
-/// Protocol-owned connector settings for `rtp_mux` (`[connector.rtp_mux]`).
-/// Other protocols never see these fields.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct RtpMuxConnectorSettings {
-    /// Bulk-lane port overrides keyed by the interactive destination port.
-    /// A destination whose interactive port is absent dials the adjacent port
-    /// (`interactive + 1`), as rtp_mux derives it.
-    #[serde(default)]
-    pub bulk_port: Vec<RtpMuxBulkPort>,
-}
-impl RtpMuxConnectorSettings {
-    pub fn bulk_port_for(&self, interactive: u16) -> Option<u16> {
-        self.bulk_port
-            .iter()
-            .find(|m| m.interactive == interactive)
-            .map(|m| m.bulk)
-    }
-}
-impl Merge for RtpMuxConnectorSettings {
-    type Error = String;
-    fn merge(mut self, other: Self) -> Result<Self, Self::Error>
-    where
-        Self: Sized,
-    {
-        let mut ports: HashMap<u16, u16> = self
-            .bulk_port
-            .iter()
-            .map(|m| (m.interactive, m.bulk))
-            .collect();
-        for m in other.bulk_port {
-            match ports.get(&m.interactive) {
-                Some(existing) if *existing != m.bulk => {
-                    return Err(format!(
-                        "repeated connector.rtp_mux.bulk_port for interactive port {}",
-                        m.interactive
-                    ));
-                }
-                Some(_) => {}
-                None => {
-                    ports.insert(m.interactive, m.bulk);
-                }
-            }
-        }
-        self.bulk_port = ports
-            .into_iter()
-            .map(|(interactive, bulk)| RtpMuxBulkPort { interactive, bulk })
-            .collect();
-        self.bulk_port.sort_by_key(|m| m.interactive);
-        Ok(self)
-    }
-}
-
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectorConfig {
     pub bind: DualStackBind,
-    /// RTP-mux-only connector settings; absent for all other protocols.
-    #[serde(default)]
-    pub rtp_mux: RtpMuxConnectorSettings,
 }
 impl Default for ConnectorConfig {
     fn default() -> Self {
         Self {
             bind: DualStackBind { v4: None, v6: None },
-            rtp_mux: RtpMuxConnectorSettings::default(),
         }
     }
 }
@@ -97,7 +30,6 @@ impl Merge for ConnectorConfig {
             .map_err(|()| String::from("repeated bind.v4"))?;
         self.bind.v6 = option_merge(self.bind.v6, other.bind.v6)
             .map_err(|()| String::from("repeated bind.v6"))?;
-        self.rtp_mux = self.rtp_mux.merge(other.rtp_mux)?;
         Ok(self)
     }
 }
@@ -121,8 +53,9 @@ fn bind_addr_for(config: &ConnectorConfig, peer: SocketAddr) -> SocketAddr {
         .unwrap_or_else(|| any_addr(&peer.ip()))
 }
 
-/// Protocol-scoped reader handed to every connector that only owns the shared
-/// dial bind (`tcp`, `tcpmux`, `kcp`, `mptcp`, `rtp`, raw UDP).
+/// Cloneable reader handed to every connector that owns the shared dial bind.
+/// No protocol-specific connector settings exist; rtp_mux bulk ports belong
+/// to the per-hop stream settings and the listener settings.
 #[derive(Debug, Clone)]
 pub struct ConnectorBindReader(Arc<RwLock<ConnectorConfig>>);
 
@@ -132,28 +65,9 @@ impl ConnectorBindReader {
     }
 }
 
-/// Protocol-scoped reader handed only to `rtp_mux`: the shared dial bind plus
-/// the rtp_mux connector settings. No other protocol receives these fields.
-#[derive(Debug, Clone)]
-pub struct RtpMuxConnectorConfigReader(Arc<RwLock<ConnectorConfig>>);
-
-impl RtpMuxConnectorConfigReader {
-    pub fn bind_addr_for(&self, peer: SocketAddr) -> SocketAddr {
-        bind_addr_for(&self.0.read().unwrap(), peer)
-    }
-    pub fn bulk_port_for(&self, interactive: u16) -> Option<u16> {
-        self.0.read().unwrap().rtp_mux.bulk_port_for(interactive)
-    }
-}
-
-/// The process connector-configuration cell split into protocol-scoped
-/// readers and the sole reload updater. The root reader is held only by the
-/// server build/reload path, which hands each connector its own slice.
-#[derive(Debug, Clone)]
-pub struct ConnectorConfigReader {
-    pub bind: ConnectorBindReader,
-    pub rtp_mux: RtpMuxConnectorConfigReader,
-}
+/// Root connector configuration capability: server build site only. Every
+/// connector receives a [`ConnectorBindReader`] clone.
+pub type ConnectorConfigReader = ConnectorBindReader;
 
 #[derive(Debug)]
 pub struct ConnectorConfigUpdater(Arc<RwLock<ConnectorConfig>>);
@@ -167,17 +81,13 @@ impl ConnectorConfigUpdater {
 }
 
 /// Create the shared connector-configuration cell, handing out the
-/// protocol-scoped readers and the sole updater capability (for the server
-/// reload path).
+/// cloneable bind reader and the sole updater capability.
 pub fn connector_config_cell(
     config: ConnectorConfig,
 ) -> (ConnectorConfigReader, ConnectorConfigUpdater) {
     let cell = Arc::new(RwLock::new(config));
     (
-        ConnectorConfigReader {
-            bind: ConnectorBindReader(Arc::clone(&cell)),
-            rtp_mux: RtpMuxConnectorConfigReader(Arc::clone(&cell)),
-        },
+        ConnectorBindReader(Arc::clone(&cell)),
         ConnectorConfigUpdater(cell),
     )
 }
@@ -189,14 +99,13 @@ mod tests {
     #[test]
     fn every_reader_clone_observes_the_same_replacement() {
         let (reader, updater) = connector_config_cell(ConnectorConfig::default());
-        let stream_reader = reader.bind.clone();
-        let udp_reader = reader.bind.clone();
+        let stream_reader = reader.clone();
+        let udp_reader = reader.clone();
         let replaced = ConnectorConfig {
             bind: DualStackBind {
                 v4: Some("192.0.2.1".parse().unwrap()),
                 v6: None,
             },
-            ..Default::default()
         };
         updater.replace(replaced);
         assert_eq!(
@@ -223,14 +132,12 @@ mod tests {
                 v4: Some("192.0.2.1".parse().unwrap()),
                 v6: None,
             },
-            ..Default::default()
         };
         let later = ConnectorConfig {
             bind: DualStackBind {
                 v4: None,
                 v6: Some("2001:db8::1".parse().unwrap()),
             },
-            ..Default::default()
         };
         let merged = earlier.merge(later).unwrap();
         assert_eq!(
@@ -245,7 +152,6 @@ mod tests {
         );
         let neither = ConnectorConfig {
             bind: DualStackBind { v4: None, v6: None },
-            ..Default::default()
         };
         let merged = neither.merge(ConnectorConfig::default()).unwrap();
         assert_eq!((merged.bind.v4, merged.bind.v6), (None, None));
@@ -261,7 +167,6 @@ mod tests {
                 v4: Some(v4.parse().unwrap()),
                 v6: Some(v6.parse().unwrap()),
             },
-            ..Default::default()
         };
         let err = both("192.0.2.1", "2001:db8::1")
             .merge(both("198.51.100.1", "2001:db8::2"))
@@ -273,7 +178,6 @@ mod tests {
                 v4: None,
                 v6: Some(v6.parse().unwrap()),
             },
-            ..Default::default()
         };
         let err = v6_only("2001:db8::1")
             .merge(v6_only("2001:db8::2"))
@@ -285,32 +189,18 @@ mod tests {
     }
 
     #[test]
-    fn rtp_mux_bulk_ports_merge_by_interactive_port_and_conflicts_are_named() {
-        let map = |interactive, bulk| ConnectorConfig {
-            rtp_mux: RtpMuxConnectorSettings {
-                bulk_port: vec![RtpMuxBulkPort { interactive, bulk }],
-            },
-            ..Default::default()
-        };
-        let merged = map(4500, 123).merge(map(123, 4500)).unwrap();
-        assert_eq!(merged.rtp_mux.bulk_port_for(4500), Some(123));
-        assert_eq!(merged.rtp_mux.bulk_port_for(123), Some(4500));
-        assert_eq!(merged.rtp_mux.bulk_port_for(64328), None);
-        let err = map(4500, 123).merge(map(4500, 4501)).unwrap_err();
-        assert!(err.contains("4500"), "the clashing port is named: {err}");
-    }
-
-    #[test]
-    fn rtp_mux_settings_live_under_their_protocol_block_and_old_flat_key_is_rejected() {
-        let parsed: ConnectorConfig = serde_json::from_str(
-            r#"{"bind": {}, "rtp_mux": {"bulk_port": [{"interactive": 4500, "bulk": 123}]}}"#,
-        )
-        .unwrap();
-        assert_eq!(parsed.rtp_mux.bulk_port_for(4500), Some(123));
-        let old = serde_json::from_str::<ConnectorConfig>(
+    fn connector_config_accepts_only_bind_and_rejects_protocol_sections() {
+        let parsed: ConnectorConfig = serde_json::from_str(r#"{"bind": {}}"#).unwrap();
+        assert_eq!((parsed.bind.v4, parsed.bind.v6), (None, None));
+        for old in [
             r#"{"bind": {}, "rtp_mux_bulk_port": [{"interactive": 4500, "bulk": 123}]}"#,
-        );
-        assert!(old.is_err(), "the flat connector key must be rejected");
+            r#"{"bind": {}, "rtp_mux": {"bulk_port": [{"interactive": 4500, "bulk": 123}]}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<ConnectorConfig>(old).is_err(),
+                "protocol-specific connector settings must be rejected: {old}"
+            );
+        }
     }
 }
 

@@ -48,7 +48,7 @@ mod tests {
         UdpRuntime {
             session_table: None,
             connector: Arc::new(UdpConnector::new(
-                connector_config_cell(ConnectorConfig::default()).0.bind,
+                connector_config_cell(ConnectorConfig::default()).0,
             )),
             time_validator: Arc::new(TimeValidator::new(
                 VALIDATOR_TIME_FRAME + VALIDATOR_UDP_HDR_TTL,
@@ -627,7 +627,7 @@ mod tests {
         // test runtime.
         let mut connector_drivers = tokio::task::JoinSet::new();
         let connector_config = connector_config_cell(ConnectorConfig::default()).0;
-        let udp_connector = Arc::new(UdpConnector::new(connector_config.bind.clone()));
+        let udp_connector = Arc::new(UdpConnector::new(connector_config.clone()));
         let connector_table = Arc::new(build_concrete_stream_connector_table(
             connector_config,
             ConnectorResetSignal(Notify::new()),

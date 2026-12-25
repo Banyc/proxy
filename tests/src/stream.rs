@@ -66,7 +66,7 @@ mod tests {
         // here for the lifetime of the test runtime.
         let mut connector_drivers = tokio::task::JoinSet::new();
         let connector_config = connector_config_cell(ConnectorConfig::default()).0;
-        let udp_connector = UdpConnector::new(connector_config.bind.clone());
+        let udp_connector = UdpConnector::new(connector_config.clone());
         let connector_table = Arc::new(build_concrete_stream_connector_table(
             connector_config,
             connector_reset,
@@ -315,6 +315,72 @@ mod tests {
             .unwrap();
         assert_eq!(msg_buf, resp_msg);
         Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rtp_mux_listener_and_hop_use_their_own_non_adjacent_bulk_port() {
+        let mut scope = TestRuntimeScope::new();
+        let stream_context = stream_context(&mut scope);
+        let session_spawner = stream_context.session_spawner.clone();
+        let crypto = tokio_chacha20::config::Config::new([0x42; 32].into());
+        let proxy = StreamProxyConnHandler::new(
+            crypto.clone(),
+            None,
+            stream_context.clone(),
+            Arc::from("127.0.0.1:0"),
+            true,
+            SpeedLimit::UNLIMITED,
+        );
+        let bulk_probe = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let bulk_port = bulk_probe.local_addr().unwrap().port();
+        drop(bulk_probe);
+        let server = build_rtp_mux_proxy_server(
+            "127.0.0.1:0",
+            Some(bulk_port),
+            false,
+            MuxProxyHandler {
+                stream: proxy,
+                udp: None,
+            },
+            session_spawner,
+            None,
+        )
+        .await
+        .unwrap();
+        let proxy_addr = server.listener().local_addr();
+        let (set_conn_handler_tx, set_conn_handler_rx) = loading::replace_conn_handler_channel();
+        scope.spawn_required(async move {
+            let _set_conn_handler_tx = set_conn_handler_tx;
+            server.serve(set_conn_handler_rx).await
+        });
+        let hop = HopConfig::new(
+            None,
+            RouteAddr {
+                address: proxy_addr.into(),
+                protocol: "rtpmux".into(),
+            },
+            crypto,
+            None,
+        )
+        .unwrap()
+        .with_rtp_mux_bulk_port(Some(bulk_port))
+        .unwrap();
+        let req_msg = b"bulk-port-request";
+        let resp_msg = b"bulk-port-response";
+        let greet_addr = spawn_greet(&mut scope, "127.0.0.1:0", req_msg, resp_msg, 1).await;
+        scope
+            .run(async {
+                let ConnAndAddr { mut stream, .. } = tokio::time::timeout(
+                    Duration::from_secs(30),
+                    establish(&[hop], greet_addr, &stream_context),
+                )
+                .await
+                .expect("timed out establishing through the non-adjacent bulk port")
+                .unwrap();
+                stream.write_all(req_msg).await.unwrap();
+                read_response(&mut stream, resp_msg).await.unwrap();
+            })
+            .await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

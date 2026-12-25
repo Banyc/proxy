@@ -459,7 +459,7 @@ mod tests {
         let conn_selector = HashMap::new();
         let tracer: Arc<dyn ProbeRtt + Send + Sync> = Arc::new(NoTracer);
         let connector_table = Arc::new(StreamConnectorTable::new(
-            connector_config_cell(ConnectorConfig::default()).0.bind,
+            connector_config_cell(ConnectorConfig::default()).0,
             HashMap::new(),
         ));
         let registries = Registries {

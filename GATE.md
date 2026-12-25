@@ -1058,22 +1058,21 @@ Configuration is split by protocol, clean-break: a protocol block carries its
 own key material and options, and unrelated protocols reject those keys at
 deserialization.
 
-- `ConnectorConfig` keeps only shared `bind`; `RtpMuxConnectorSettings`
-  (`bulk_port`) lives under `[connector.rtp_mux]`. Runtime readers are split:
-  `ConnectorBindReader` for every generic connector and
-  `RtpMuxConnectorConfigReader` only for rtp_mux; `ConnectorConfigReader` is the
-  server build-site projection, not a readable full config.
+- `ConnectorConfig` keeps only shared `bind`; no protocol-specific connector
+  settings exist. Every connector receives only `ConnectorBindReader`.
 - `HopConfig` is `name` + `address` + one `HopProtocolConfig` variant chosen
   by the address scheme (`udp`, `tcp`, `tcp_mux`, `kcp`, `mptcp`, `rtp`,
   `rtp_mux`, `revtun_tcp`, `revtun_rtp`). Each variant owns its
   `HopAuthConfig` (`header_key`/`payload_key`); only `rtp` and `rtp_mux` carry
-  `zero_nonce_prefix`. A missing, mismatched, or old flat key block is a
-  deserialization error.
+  `zero_nonce_prefix`, and only `rtp_mux` carries `bulk_port` for a
+  non-adjacent remote bulk destination. A missing, mismatched, or old flat key
+  block is a deserialization error.
 - Every stream/UDP proxy listener config owns a protocol block holding its
-  keys and protocol fields (`rtp_mux.bulk_listen_addr`, `rtp_mux.zero_nonce_prefix`,
+  keys and protocol fields (`rtp_mux.bulk_port`, `rtp_mux.zero_nonce_prefix`,
   `rtp.zero_nonce_prefix`); shared `listen_addr`, `allow_loopback` and
   `speed_limit` stay on the listener. Reverse-tunnel configs use matching
-  `tcp`/`rtp_mux` blocks, with `zero_nonce_prefix` only on `rtp_mux`.
+  `tcp`/`rtp_mux` blocks, with `zero_nonce_prefix` and `bulk_port` only on
+  `rtp_mux`.
 
 The default-tier tests pinning this are in `common::connect`, `common::route::hop_config`,
 `stream_proto::streams::{rtp,rtp_mux,tcp::proxy_server,tcp_mux}`,

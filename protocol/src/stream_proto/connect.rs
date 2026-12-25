@@ -55,7 +55,7 @@ pub fn build_concrete_stream_connector_table(
         })
         .collect();
     let connectors = HashMap::from_iter(init.into_iter().map(|(k, v)| (k.into(), v)));
-    StreamConnectorTable::new(config.bind, connectors)
+    StreamConnectorTable::new(config, connectors)
 }
 
 pub fn build_tcp_connector(
@@ -64,7 +64,7 @@ pub fn build_tcp_connector(
     _cc_link: Option<CcSignalHub>,
     _drivers: &mut tokio::task::JoinSet<AnyResult>,
 ) -> (Arc<dyn StreamConnect>, Option<Arc<dyn UdpMuxDialer>>) {
-    (Arc::new(TcpConnector::new(config.bind)), None)
+    (Arc::new(TcpConnector::new(config)), None)
 }
 pub fn build_tcp_mux_connector(
     config: ConnectorConfigReader,
@@ -72,7 +72,7 @@ pub fn build_tcp_mux_connector(
     _cc_link: Option<CcSignalHub>,
     drivers: &mut tokio::task::JoinSet<AnyResult>,
 ) -> (Arc<dyn StreamConnect>, Option<Arc<dyn UdpMuxDialer>>) {
-    let (connector, driver) = TcpMuxConnector::new(config.bind, reset);
+    let (connector, driver) = TcpMuxConnector::new(config, reset);
     spawn_mux_connector(connector, driver, drivers)
 }
 pub fn build_kcp_connector(
@@ -81,7 +81,7 @@ pub fn build_kcp_connector(
     _cc_link: Option<CcSignalHub>,
     _drivers: &mut tokio::task::JoinSet<AnyResult>,
 ) -> (Arc<dyn StreamConnect>, Option<Arc<dyn UdpMuxDialer>>) {
-    (Arc::new(KcpConnector::new(config.bind)), None)
+    (Arc::new(KcpConnector::new(config)), None)
 }
 pub fn build_mptcp_connector(
     _config: ConnectorConfigReader,
@@ -97,7 +97,7 @@ pub fn build_rtp_connector(
     _cc_link: Option<CcSignalHub>,
     _drivers: &mut tokio::task::JoinSet<AnyResult>,
 ) -> (Arc<dyn StreamConnect>, Option<Arc<dyn UdpMuxDialer>>) {
-    (Arc::new(RtpConnector::new(config.bind, false)), None)
+    (Arc::new(RtpConnector::new(config, false)), None)
 }
 pub fn build_rtp_mux_connector(
     config: ConnectorConfigReader,
@@ -105,7 +105,7 @@ pub fn build_rtp_mux_connector(
     cc_link: Option<CcSignalHub>,
     drivers: &mut tokio::task::JoinSet<AnyResult>,
 ) -> (Arc<dyn StreamConnect>, Option<Arc<dyn UdpMuxDialer>>) {
-    let (connector, driver) = RtpMuxConnector::new(config.rtp_mux, reset, cc_link);
+    let (connector, driver) = RtpMuxConnector::new(config, reset, cc_link);
     spawn_mux_connector(connector, driver, drivers)
 }
 

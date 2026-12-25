@@ -178,6 +178,26 @@ fn reverse_tunnel_configs_require_a_protocol_block_matching_the_address() {
     );
 }
 
+#[test]
+fn reverse_tunnel_bulk_port_is_per_endpoint() {
+    let config: ReverseTunnelConfig = serde_json::from_str(
+        r#"{
+            "initiator": [{ "name": "private-a", "responder_addr": "rtpmux://127.0.0.1:7000", "rtp_mux": { "header_key": "aGVsbG8", "bulk_port": 123 } }],
+            "responder": [{ "listen_addr": "rtpmux://127.0.0.1:7000", "rtp_mux": { "header_key": "aGVsbG8", "bulk_port": 123 } }]
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(config.initiator[0].protocol.bulk_port(), Some(123));
+    assert_eq!(config.responder[0].protocol.bulk_port(), Some(123));
+    let tcp_bulk = serde_json::from_str::<ReverseTunnelConfig>(
+        r#"{ "initiator": [{ "name": "private-a", "responder_addr": "tcp://127.0.0.1:7000", "tcp": { "header_key": "aGVsbG8", "bulk_port": 123 } }] }"#,
+    );
+    assert!(
+        tcp_bulk.is_err(),
+        "tcp reverse tunnel must reject the rtp_mux bulk_port option"
+    );
+}
+
 fn initiator_config(
     name: &str,
     responder_addr: RouteAddr,
@@ -189,6 +209,7 @@ fn initiator_config(
             header_key,
             payload_key,
             zero_nonce_prefix: false,
+            bulk_port: None,
         },
         _ => ReverseTunnelInitiatorProtocol::Tcp {
             header_key,
@@ -259,7 +280,7 @@ async fn test_stream_runtime(
 
 async fn test_runtime(tasks: &mut TestScope) -> (Runtime, common::session::SessionSpawner) {
     let (connector_config, _updater) = connector_config_cell(ConnectorConfig::default());
-    let udp_connector = Arc::new(UdpConnector::new(connector_config.bind.clone()));
+    let udp_connector = Arc::new(UdpConnector::new(connector_config.clone()));
     let (stream, session_spawner) =
         test_stream_runtime(tasks, &udp_connector, connector_config).await;
     let runtime = Runtime {
@@ -307,6 +328,7 @@ fn initiator_handler(
         transport,
         registration_crypto: crypto.clone(),
         zero_nonce_prefix: false,
+        bulk_port: None,
         stream_proxy: Arc::new(StreamProxyConnHandler::new(
             crypto.clone(),
             None,
@@ -1256,6 +1278,7 @@ async fn loader_commit_spawns_then_replaces_servers_and_shuts_down() {
                 protocol: ReverseTunnelResponderProtocol::RtpMux {
                     header_key: ConfigBuilder("aGVsbG8".into()),
                     zero_nonce_prefix: false,
+                    bulk_port: None,
                 },
             },
         ],
@@ -1321,6 +1344,7 @@ async fn a_responder_bind_failure_is_reported_by_prepare() {
             protocol: ReverseTunnelResponderProtocol::RtpMux {
                 header_key: ConfigBuilder("aGVsbG8".into()),
                 zero_nonce_prefix: false,
+                bulk_port: None,
             },
         }],
     };

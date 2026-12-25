@@ -2,7 +2,7 @@
 //! registration, registers named stream/UDP connectors on the incoming
 //! tunnel, and serves the TCP/RTP mux listeners that accept sessions.
 
-use std::{io, sync::Arc, time::Instant};
+use std::{io, net::SocketAddr, sync::Arc, time::Instant};
 
 use ae::anti_replay::ValidatorRef;
 use async_trait::async_trait;
@@ -409,6 +409,7 @@ pub struct RtpReverseTunnelResponderBuilder {
     pub(crate) listen_addr: RouteAddr,
     pub(crate) header_key: tokio_chacha20::config::ConfigBuilder,
     pub(crate) zero_nonce_prefix: bool,
+    pub(crate) bulk_port: Option<u16>,
     pub(crate) runtime: Runtime,
 }
 impl loading::Build for RtpReverseTunnelResponderBuilder {
@@ -422,11 +423,24 @@ impl loading::Build for RtpReverseTunnelResponderBuilder {
             .header_key
             .build()
             .map_err(|error| BuildError::HeaderCrypto(error.source.to_string()))?;
+        let interactive_addr = tokio::net::lookup_host(self.listen_addr.address.to_string())
+            .await?
+            .next()
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "reverse tunnel listen address resolved to no socket address",
+                )
+            })?;
+        let bulk_listen_addr = self
+            .bulk_port
+            .map(|port| SocketAddr::new(interactive_addr.ip(), port));
         let server = rtp_mux::RtpMuxServer::bind(
-            self.listen_addr.address.to_string(),
+            interactive_addr,
             rtp_mux::RtpMuxServerConfig {
                 obfuscation_key: Some(rtp_mux::ObfuscationKey::from_bytes(*obfuscation_key.key())),
                 zero_nonce_prefix: self.zero_nonce_prefix,
+                bulk_listen_addr,
                 ..Default::default()
             },
         )

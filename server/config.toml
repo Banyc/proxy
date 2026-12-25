@@ -119,6 +119,12 @@ rtp = { header_key = "cHJveHktZXhhbXBsZS1rZXk", zero_nonce_prefix = false }
 # allow_loopback = false
 # speed_limit = 1024.0 # 1.0 KiB/s
 
+[[proxy_server.rtp_mux_server]]
+listen_addr = "0.0.0.0:4500"
+rtp_mux = { header_key = "cHJveHktZXhhbXBsZS1rZXk", bulk_port = 123 }
+# allow_loopback = false
+# speed_limit = 1024.0 # 1.0 KiB/s
+
 [[proxy_server.udp_server]]
 listen_addr = "0.0.0.0:80"
 udp = { header_key = "cHJveHktZXhhbXBsZS1rZXk" }

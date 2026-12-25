@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use common::{
-    connect::{ConnectorResetSignal, RtpMuxConnectorConfigReader},
+    connect::{ConnectorBindReader, ConnectorResetSignal},
     proxy_runtime::connect::{
         stream::{StreamConnect, StreamObfuscation},
         udp::{UdpConnection, UdpMuxDialer},
@@ -9,10 +9,11 @@ use common::{
 };
 use rtp_mux::LaneClass;
 use std::{
+    collections::HashMap,
     io,
     net::SocketAddr,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, RwLock},
     task::{Context, Poll},
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -23,23 +24,26 @@ use crate::stream_proto::streams::mux::{
 #[derive(Debug)]
 pub struct RtpMuxConnector {
     inner: Arc<::rtp_mux::RtpMuxConnector>,
+    bulk_ports: Arc<RwLock<HashMap<SocketAddr, u16>>>,
 }
 
 impl RtpMuxConnector {
     pub fn new(
-        config: RtpMuxConnectorConfigReader,
+        config: ConnectorBindReader,
         reset: ConnectorResetSignal,
         cc_link: Option<rtp::cc::CcSignalHub>,
     ) -> (Self, MuxConnectorDriver) {
-        let bulk_config = config.clone();
+        let bulk_ports = Arc::new(RwLock::new(HashMap::new()));
+        let addr_bulk_ports = Arc::clone(&bulk_ports);
         let bind = Arc::new(move |addr: SocketAddr| config.bind_addr_for(addr));
         let mut connector_config = ::rtp_mux::RtpMuxConnectorConfig::standard(bind);
-        connector_config.bulk_addr = Arc::new(move |interactive: SocketAddr| {
-            match bulk_config.bulk_port_for(interactive.port()) {
-                Some(bulk) => Ok(SocketAddr::new(interactive.ip(), bulk)),
-                None => ::rtp_mux::bulk_lane_addr(interactive),
-            }
-        });
+        connector_config.bulk_addr =
+            Arc::new(move |interactive: SocketAddr| {
+                match addr_bulk_ports.read().unwrap().get(&interactive).copied() {
+                    Some(bulk) => Ok(SocketAddr::new(interactive.ip(), bulk)),
+                    None => ::rtp_mux::bulk_lane_addr(interactive),
+                }
+            });
         // The process-level per-egress-path congestion-signalling router,
         // shared with every other connector and server in this process. The
         // `server` always passes `Some`, so this is on for every mux session.
@@ -64,7 +68,20 @@ impl RtpMuxConnector {
                 () = reset_driver => ConnectorDriverError::ResetListenerExited,
             }
         });
-        (Self { inner }, driver)
+        (Self { inner, bulk_ports }, driver)
+    }
+
+    fn remember_bulk_port(&self, addr: SocketAddr, bulk_port: Option<u16>) {
+        let changed = {
+            let mut ports = self.bulk_ports.write().unwrap();
+            match bulk_port {
+                Some(port) => ports.insert(addr, port) != Some(port),
+                None => ports.remove(&addr).is_some(),
+            }
+        };
+        if changed {
+            self.inner.force_redial(addr);
+        }
     }
 }
 #[async_trait]
@@ -74,6 +91,7 @@ impl StreamConnect for RtpMuxConnector {
         addr: SocketAddr,
         obfuscation: StreamObfuscation,
     ) -> io::Result<Box<dyn IoConnection>> {
+        self.remember_bulk_port(addr, obfuscation.rtp_mux_bulk_port);
         let mut stream = self
             .inner
             .connect_stream_with_lane_and_obfuscation(
@@ -109,6 +127,7 @@ impl UdpMuxDialer for RtpMuxConnector {
         addr: SocketAddr,
         obfuscation: StreamObfuscation,
     ) -> io::Result<UdpConnection> {
+        self.remember_bulk_port(addr, obfuscation.rtp_mux_bulk_port);
         let mut stream = self
             .inner
             .connect_stream_with_lane_and_obfuscation(

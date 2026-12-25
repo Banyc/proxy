@@ -148,7 +148,7 @@ where
     // connector holds a reader clone.
     let (connector_config_reader, connector_config_updater) =
         connector_config_cell(ConnectorConfig::default());
-    let udp_connector = Arc::new(UdpConnector::new(connector_config_reader.bind.clone()));
+    let udp_connector = Arc::new(UdpConnector::new(connector_config_reader.clone()));
     let stream_connector_table = Arc::new(build_concrete_stream_connector_table(
         connector_config_reader.clone(),
         connector_reset,

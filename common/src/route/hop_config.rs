@@ -17,6 +17,12 @@ pub struct RtpHopConfig {
     pub auth: HopAuthConfig,
     pub zero_nonce_prefix: bool,
 }
+#[derive(Debug, Clone, Serialize)]
+pub struct RtpMuxHopConfig {
+    pub auth: HopAuthConfig,
+    pub zero_nonce_prefix: bool,
+    pub bulk_port: Option<u16>,
+}
 
 /// Protocol-owned per-hop configuration. The address scheme chooses exactly
 /// one variant, so an option for one transport is never accepted on another.
@@ -29,7 +35,7 @@ pub enum HopProtocolConfig {
     Kcp(HopAuthConfig),
     Mptcp(HopAuthConfig),
     Rtp(RtpHopConfig),
-    RtpMux(RtpHopConfig),
+    RtpMux(RtpMuxHopConfig),
     RevTunTcp(HopAuthConfig),
     RevTunRtp(HopAuthConfig),
 }
@@ -44,7 +50,8 @@ impl HopProtocolConfig {
             | Self::Mptcp(auth)
             | Self::RevTunTcp(auth)
             | Self::RevTunRtp(auth) => auth,
-            Self::Rtp(rtp) | Self::RtpMux(rtp) => &rtp.auth,
+            Self::Rtp(rtp) => &rtp.auth,
+            Self::RtpMux(rtp_mux) => &rtp_mux.auth,
         }
     }
 }
@@ -90,9 +97,10 @@ impl HopConfig {
                 auth,
                 zero_nonce_prefix,
             }),
-            "rtpmux" => HopProtocolConfig::RtpMux(RtpHopConfig {
+            "rtpmux" => HopProtocolConfig::RtpMux(RtpMuxHopConfig {
                 auth,
                 zero_nonce_prefix,
+                bulk_port: None,
             }),
             "revtuntcp" if !zero_nonce_prefix => HopProtocolConfig::RevTunTcp(auth),
             "revtunrtp" if !zero_nonce_prefix => HopProtocolConfig::RevTunRtp(auth),
@@ -113,14 +121,43 @@ impl HopConfig {
         })
     }
 
-    /// The datagram-obfuscation policy for dialling this hop's protocol.
-    /// Only rtp/rtp_mux hops carry an obfuscation key and nonce-prefix flag.
+    /// The transport dial policy for this hop. Only rtp/rtp_mux hops carry an
+    /// obfuscation key and nonce-prefix flag; only rtp_mux carries a bulk-port
+    /// override.
     pub fn stream_obfuscation(&self) -> StreamObfuscation {
         match &self.protocol {
-            HopProtocolConfig::Rtp(rtp) | HopProtocolConfig::RtpMux(rtp) => {
+            HopProtocolConfig::Rtp(rtp) => {
                 StreamObfuscation::new(Some(*rtp.auth.header_crypto.key()), rtp.zero_nonce_prefix)
             }
+            HopProtocolConfig::RtpMux(rtp_mux) => StreamObfuscation::new(
+                Some(*rtp_mux.auth.header_crypto.key()),
+                rtp_mux.zero_nonce_prefix,
+            )
+            .with_rtp_mux_bulk_port(rtp_mux.bulk_port),
             _ => StreamObfuscation::default(),
+        }
+    }
+
+    pub fn rtp_mux_bulk_port(&self) -> Option<u16> {
+        match &self.protocol {
+            HopProtocolConfig::RtpMux(rtp_mux) => rtp_mux.bulk_port,
+            _ => None,
+        }
+    }
+
+    pub fn with_rtp_mux_bulk_port(
+        mut self,
+        bulk_port: Option<u16>,
+    ) -> Result<Self, HopConfigBuildError> {
+        match &mut self.protocol {
+            HopProtocolConfig::RtpMux(rtp_mux) => {
+                rtp_mux.bulk_port = bulk_port;
+                Ok(self)
+            }
+            _ => Err(HopConfigBuildError::MisplacedOption {
+                protocol: self.address.protocol.clone(),
+                option: "bulk_port",
+            }),
         }
     }
 
@@ -144,7 +181,8 @@ impl HopConfig {
             | HopProtocolConfig::Mptcp(auth)
             | HopProtocolConfig::RevTunTcp(auth)
             | HopProtocolConfig::RevTunRtp(auth) => auth,
-            HopProtocolConfig::Rtp(rtp) | HopProtocolConfig::RtpMux(rtp) => &mut rtp.auth,
+            HopProtocolConfig::Rtp(rtp) => &mut rtp.auth,
+            HopProtocolConfig::RtpMux(rtp_mux) => &mut rtp_mux.auth,
         };
         auth.payload_crypto = payload_crypto;
         self
@@ -180,6 +218,7 @@ struct RtpMuxHopSeed {
     payload_key: Option<String>,
     #[serde(default)]
     zero_nonce_prefix: bool,
+    bulk_port: Option<u16>,
 }
 
 #[derive(Deserialize)]
@@ -317,9 +356,10 @@ impl<'de> Deserialize<'de> for HopConfig {
             }
             "rtp_mux" => {
                 let rtp_mux = seed.rtp_mux.unwrap();
-                HopProtocolConfig::RtpMux(RtpHopConfig {
+                HopProtocolConfig::RtpMux(RtpMuxHopConfig {
                     auth: build_auth::<D::Error>(rtp_mux.header_key, rtp_mux.payload_key)?,
                     zero_nonce_prefix: rtp_mux.zero_nonce_prefix,
+                    bulk_port: rtp_mux.bulk_port,
                 })
             }
             other => {
@@ -402,6 +442,28 @@ mod tests {
         );
         assert!(misplaced.is_err(), "tcp must reject the rtp_mux option");
     }
+    #[test]
+    fn rtp_mux_hop_owns_its_bulk_port_and_other_protocols_reject_it() {
+        let hop = conn(
+            r#"{"address": "rtpmux://127.0.0.1:1", "rtp_mux": {"header_key": "aGVsbG8", "bulk_port": 123}}"#,
+        );
+        assert_eq!(hop.rtp_mux_bulk_port(), Some(123));
+        assert_eq!(hop.stream_obfuscation().rtp_mux_bulk_port, Some(123));
+        let adjacent =
+            conn(r#"{"address": "rtpmux://127.0.0.1:1", "rtp_mux": {"header_key": "aGVsbG8"}}"#);
+        assert_eq!(adjacent.rtp_mux_bulk_port(), None);
+        assert_eq!(adjacent.stream_obfuscation().rtp_mux_bulk_port, None);
+        for wrong in [
+            r#"{"address": "rtp://127.0.0.1:1", "rtp": {"header_key": "aGVsbG8", "bulk_port": 123}}"#,
+            r#"{"address": "tcp://127.0.0.1:1", "tcp": {"header_key": "aGVsbG8", "bulk_port": 123}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<HopConfig>(wrong).is_err(),
+                "only rtp_mux accepts bulk_port: {wrong}"
+            );
+        }
+    }
+
     #[test]
     fn a_hop_rejects_a_mismatched_or_missing_protocol_block() {
         let old_flat = serde_json::from_str::<HopConfig>(

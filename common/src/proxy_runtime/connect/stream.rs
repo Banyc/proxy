@@ -14,20 +14,28 @@ use async_trait::async_trait;
 
 use crate::{connect::ConnectorBindReader, stream_runtime::IoConnection};
 
-/// Per-connection datagram-obfuscation policy for the rtp/rtpmux transports:
-/// the shared key (if obfuscated) and whether writers opt into the
-/// eight-zero-byte nonce prefix. Other transports ignore both fields.
+/// Per-connection transport policy for the rtp/rtpmux transports: the shared
+/// key (if obfuscated), whether writers opt into the eight-zero-byte nonce
+/// prefix, and for rtp_mux the per-hop bulk port override. Other transports
+/// ignore these fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct StreamObfuscation {
     pub key: Option<[u8; 32]>,
     pub zero_nonce_prefix: bool,
+    pub rtp_mux_bulk_port: Option<u16>,
 }
 impl StreamObfuscation {
     pub const fn new(key: Option<[u8; 32]>, zero_nonce_prefix: bool) -> Self {
         Self {
             key,
             zero_nonce_prefix,
+            rtp_mux_bulk_port: None,
         }
+    }
+
+    pub const fn with_rtp_mux_bulk_port(mut self, bulk_port: Option<u16>) -> Self {
+        self.rtp_mux_bulk_port = bulk_port;
+        self
     }
 }
 
@@ -360,9 +368,7 @@ mod tests {
 
     fn empty_table() -> StreamConnectorTable {
         StreamConnectorTable::new(
-            crate::connect::connector_config_cell(ConnectorConfig::default())
-                .0
-                .bind,
+            crate::connect::connector_config_cell(ConnectorConfig::default()).0,
             HashMap::new(),
         )
     }
@@ -393,9 +399,7 @@ mod tests {
             error_kind: io::ErrorKind::NetworkUnreachable,
         });
         let table = StreamConnectorTable::new(
-            crate::connect::connector_config_cell(ConnectorConfig::default())
-                .0
-                .bind,
+            crate::connect::connector_config_cell(ConnectorConfig::default()).0,
             HashMap::from([(
                 Arc::from(STREAM_TYPE),
                 connector.clone() as Arc<dyn StreamConnect>,
@@ -435,9 +439,7 @@ mod tests {
             error_kind: io::ErrorKind::ConnectionRefused,
         });
         let table = StreamConnectorTable::new(
-            crate::connect::connector_config_cell(ConnectorConfig::default())
-                .0
-                .bind,
+            crate::connect::connector_config_cell(ConnectorConfig::default()).0,
             HashMap::from([(
                 Arc::from(STREAM_TYPE),
                 connector.clone() as Arc<dyn StreamConnect>,

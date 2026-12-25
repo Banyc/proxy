@@ -481,7 +481,7 @@ fn spawn_process_actors(tasks: &mut Tasks) -> (SessionSpawner, RetentionActorSen
 fn runtime(tasks: &mut Tasks, connector_config: ConnectorConfigReader) -> Runtime {
     let (session_spawner, retention) = spawn_process_actors(tasks);
     let mut connector_drivers: ServerTasks = JoinSet::new();
-    let udp_connector = Arc::new(UdpConnector::new(connector_config.bind.clone()));
+    let udp_connector = Arc::new(UdpConnector::new(connector_config.clone()));
     let connector_table = Arc::new(build_concrete_stream_connector_table(
         connector_config,
         ConnectorResetSignal(Notify::new()),
@@ -766,7 +766,6 @@ async fn a_commit_that_loses_a_listener_installs_the_globals_and_commits_every_o
     );
     assert_eq!(
         connector_reader
-            .bind
             .bind_addr_for("192.0.2.1:1".parse().unwrap())
             .ip(),
         std::net::IpAddr::V4(Ipv4Addr::LOCALHOST),

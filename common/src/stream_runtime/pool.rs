@@ -397,7 +397,7 @@ mod tests {
 
     fn empty_table() -> Arc<StreamConnectorTable> {
         Arc::new(StreamConnectorTable::new(
-            connector_config_cell(ConnectorConfig::default()).0.bind,
+            connector_config_cell(ConnectorConfig::default()).0,
             HashMap::new(),
         ))
     }
@@ -514,7 +514,7 @@ mod tests {
             session_table: None,
             pool: Swap::new(ConnPool::new(std::iter::empty())),
             connector_table: Arc::new(StreamConnectorTable::new(
-                connector_config_cell(ConnectorConfig::default()).0.bind,
+                connector_config_cell(ConnectorConfig::default()).0,
                 HashMap::new(),
             )),
             replay_validator: Arc::new(ae::anti_replay::ReplayValidator::new(

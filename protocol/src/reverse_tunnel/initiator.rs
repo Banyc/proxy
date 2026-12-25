@@ -82,6 +82,7 @@ pub struct ReverseTunnelInitiatorHandler {
     pub(crate) transport: ReverseTunnelTransport,
     pub(crate) registration_crypto: tokio_chacha20::config::Config,
     pub(crate) zero_nonce_prefix: bool,
+    pub(crate) bulk_port: Option<u16>,
     pub(crate) stream_proxy: Arc<StreamProxyConnHandler>,
     pub(crate) udp_proxy: Arc<UdpProxyConnHandler>,
     pub(crate) stream_runtime: StreamRuntime,
@@ -215,16 +216,17 @@ async fn run_rtp_initiator(
     for addr in sock_addrs.iter().copied() {
         let connector_table = Arc::clone(&handler.stream_runtime.connector_table);
         let bind: rtp_mux::BindSelector = Arc::new(move |peer| connector_table.bind_addr_for(peer));
-        match rtp_mux::connect_bidirectional_session(
-            addr,
-            rtp_mux::RtpMuxConnectorConfig::standard(bind)
-                .with_obfuscation_key(Some(rtp_mux::ObfuscationKey::from_bytes(
-                    *handler.registration_crypto.key(),
-                )))
-                .with_zero_nonce_prefix(handler.zero_nonce_prefix),
-        )
-        .await
-        {
+        let mut connector_config = rtp_mux::RtpMuxConnectorConfig::standard(bind)
+            .with_obfuscation_key(Some(rtp_mux::ObfuscationKey::from_bytes(
+                *handler.registration_crypto.key(),
+            )))
+            .with_zero_nonce_prefix(handler.zero_nonce_prefix);
+        if let Some(bulk_port) = handler.bulk_port {
+            connector_config.bulk_addr = Arc::new(move |interactive: SocketAddr| {
+                Ok(SocketAddr::new(interactive.ip(), bulk_port))
+            });
+        }
+        match rtp_mux::connect_bidirectional_session(addr, connector_config).await {
             Ok(session) => {
                 let (opener, accepter, pair, driver) = session.into_parts();
                 let (reader, writer) = opener
@@ -420,6 +422,7 @@ impl ReverseTunnelInitiatorBuilder {
             .map_err(|error| BuildError::HeaderCrypto(error.source.to_string()))?;
         let payload_crypto = build_payload_crypto(self.config.protocol.payload_key().cloned())?;
         let zero_nonce_prefix = self.config.protocol.zero_nonce_prefix();
+        let bulk_port = self.config.protocol.bulk_port();
         let stream_proxy = Arc::new(StreamProxyConnHandler::new(
             registration_crypto.clone(),
             payload_crypto.clone(),
@@ -441,6 +444,7 @@ impl ReverseTunnelInitiatorBuilder {
             transport,
             registration_crypto,
             zero_nonce_prefix,
+            bulk_port,
             stream_proxy,
             udp_proxy,
             stream_runtime: self.runtime.stream,

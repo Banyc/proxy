@@ -121,7 +121,7 @@ mod tests {
                 session_table: None,
                 time_validator: Arc::new(TimeValidator::new(Duration::from_secs(1))),
                 connector: Arc::new(UdpConnector::new(
-                    connector_config_cell(ConnectorConfig::default()).0.bind,
+                    connector_config_cell(ConnectorConfig::default()).0,
                 )),
                 session_spawner: {
                     let (spawner, _rx) = common::session::SessionSpawner::channel();

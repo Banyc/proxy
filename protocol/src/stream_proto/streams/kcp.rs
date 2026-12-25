@@ -320,10 +320,8 @@ mod tests {
         let connector = KcpConnector::new(
             common::connect::connector_config_cell(ConnectorConfig {
                 bind: DualStackBind { v4: None, v6: None },
-                ..Default::default()
             })
-            .0
-            .bind,
+            .0,
         );
         let stream = connector
             .connect(
@@ -362,10 +360,8 @@ mod tests {
         let connector = KcpConnector::new(
             common::connect::connector_config_cell(ConnectorConfig {
                 bind: DualStackBind { v4: None, v6: None },
-                ..Default::default()
             })
-            .0
-            .bind,
+            .0,
         );
         // Dial the exact address the listener reported (unspecified).
         let mut stream = connector

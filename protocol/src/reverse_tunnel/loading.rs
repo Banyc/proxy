@@ -52,6 +52,7 @@ pub enum ReverseTunnelInitiatorProtocol {
         header_key: tokio_chacha20::config::ConfigBuilder,
         payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
         zero_nonce_prefix: bool,
+        bulk_port: Option<u16>,
     },
 }
 impl ReverseTunnelInitiatorProtocol {
@@ -75,6 +76,12 @@ impl ReverseTunnelInitiatorProtocol {
             } => *zero_nonce_prefix,
         }
     }
+    pub fn bulk_port(&self) -> Option<u16> {
+        match self {
+            Self::Tcp { .. } => None,
+            Self::RtpMux { bulk_port, .. } => *bulk_port,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -93,6 +100,7 @@ pub enum ReverseTunnelResponderProtocol {
     RtpMux {
         header_key: tokio_chacha20::config::ConfigBuilder,
         zero_nonce_prefix: bool,
+        bulk_port: Option<u16>,
     },
 }
 impl ReverseTunnelResponderProtocol {
@@ -107,6 +115,12 @@ impl ReverseTunnelResponderProtocol {
             Self::RtpMux {
                 zero_nonce_prefix, ..
             } => *zero_nonce_prefix,
+        }
+    }
+    pub fn bulk_port(&self) -> Option<u16> {
+        match self {
+            Self::Tcp { .. } => None,
+            Self::RtpMux { bulk_port, .. } => *bulk_port,
         }
     }
 }
@@ -127,10 +141,27 @@ struct InitiatorProtocolSeed {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RtpMuxInitiatorSeed {
+    header_key: tokio_chacha20::config::ConfigBuilder,
+    payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
+    #[serde(default)]
+    zero_nonce_prefix: bool,
+    bulk_port: Option<u16>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ResponderProtocolSeed {
     header_key: tokio_chacha20::config::ConfigBuilder,
     #[serde(default)]
     zero_nonce_prefix: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RtpMuxResponderSeed {
+    header_key: tokio_chacha20::config::ConfigBuilder,
+    #[serde(default)]
+    zero_nonce_prefix: bool,
+    bulk_port: Option<u16>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -140,14 +171,14 @@ struct InitiatorSeed {
     #[serde(default)]
     allow_loopback: bool,
     tcp: Option<InitiatorProtocolSeed>,
-    rtp_mux: Option<InitiatorProtocolSeed>,
+    rtp_mux: Option<RtpMuxInitiatorSeed>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ResponderSeed {
     listen_addr: RouteAddrStr,
     tcp: Option<ResponderProtocolSeed>,
-    rtp_mux: Option<ResponderProtocolSeed>,
+    rtp_mux: Option<RtpMuxResponderSeed>,
 }
 
 impl<'de> Deserialize<'de> for ReverseTunnelInitiatorConfig {
@@ -192,6 +223,7 @@ impl<'de> Deserialize<'de> for ReverseTunnelInitiatorConfig {
                     header_key: protocol.header_key,
                     payload_key: protocol.payload_key,
                     zero_nonce_prefix: protocol.zero_nonce_prefix,
+                    bulk_port: protocol.bulk_port,
                 },
             }),
             (None, None) => Err(D::Error::custom(format!(
@@ -246,6 +278,7 @@ impl<'de> Deserialize<'de> for ReverseTunnelResponderConfig {
                 protocol: ReverseTunnelResponderProtocol::RtpMux {
                     header_key: protocol.header_key,
                     zero_nonce_prefix: protocol.zero_nonce_prefix,
+                    bulk_port: protocol.bulk_port,
                 },
             }),
             (None, None) => Err(D::Error::custom(format!(
@@ -384,6 +417,7 @@ pub async fn prepare(
         }
         let header_key = config.protocol.header_key().clone();
         let zero_nonce_prefix = config.protocol.zero_nonce_prefix();
+        let bulk_port = config.protocol.bulk_port();
         match transport {
             ReverseTunnelTransport::Tcp => tcp_responders.push(TcpReverseTunnelResponderBuilder {
                 key,
@@ -396,6 +430,7 @@ pub async fn prepare(
                 listen_addr,
                 header_key,
                 zero_nonce_prefix,
+                bulk_port,
                 runtime: runtime.clone(),
             }),
         }

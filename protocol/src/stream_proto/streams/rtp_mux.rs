@@ -10,7 +10,7 @@ use common::{
     session::SessionSpawner,
 };
 use serde::Deserialize;
-use std::{io, sync::Arc};
+use std::{io, net::SocketAddr, sync::Arc};
 use thiserror::Error;
 use tokio::net::ToSocketAddrs;
 mod connector;
@@ -26,10 +26,10 @@ pub use server::{RtpMuxServer, ServeError};
 pub struct RtpMuxListenerProtocolConfig {
     pub header_key: tokio_chacha20::config::ConfigBuilder,
     pub payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
-    /// The bulk lane's listen address. When absent it is the interactive
-    /// address's port plus one (rtp_mux's adjacent-pair derivation).
+    /// The bulk lane's port; when absent it is the interactive address's
+    /// port plus one (rtp_mux's adjacent-pair derivation).
     #[serde(default)]
-    pub bulk_listen_addr: Option<Arc<str>>,
+    pub bulk_port: Option<u16>,
     /// Opt into the eight-zero-byte obfuscation nonce prefix for this
     /// listener's writers (probes included). Default false keeps full random
     /// 24-byte nonces.
@@ -54,7 +54,7 @@ impl RtpMuxProxyServerConfig {
     ) -> RtpMuxProxyServerBuilder {
         let listen_addr = Arc::clone(&self.listen_addr);
         let zero_nonce_prefix = self.rtp_mux.zero_nonce_prefix;
-        let bulk_listen_addr = self.rtp_mux.bulk_listen_addr;
+        let bulk_port = self.rtp_mux.bulk_port;
         let inner = StreamProxyConnHandlerBuilder::from_parts(
             self.rtp_mux.header_key,
             self.rtp_mux.payload_key,
@@ -65,7 +65,7 @@ impl RtpMuxProxyServerConfig {
         );
         RtpMuxProxyServerBuilder {
             listen_addr: self.listen_addr,
-            bulk_listen_addr,
+            bulk_port,
             zero_nonce_prefix,
             inner,
             udp_context: runtime.udp,
@@ -76,7 +76,7 @@ impl RtpMuxProxyServerConfig {
 #[derive(Debug, Clone)]
 pub struct RtpMuxProxyServerBuilder {
     pub listen_addr: Arc<str>,
-    pub bulk_listen_addr: Option<Arc<str>>,
+    pub bulk_port: Option<u16>,
     pub zero_nonce_prefix: bool,
     pub inner: StreamProxyConnHandlerBuilder,
     pub udp_context: UdpRuntime,
@@ -90,14 +90,14 @@ impl loading::Build for RtpMuxProxyServerBuilder {
     type Err = RtpMuxProxyServerBuildError;
     async fn build_server(self) -> Result<Self::Server, Self::Err> {
         let listen_addr = self.listen_addr.clone();
-        let bulk_listen_addr = self.bulk_listen_addr.clone();
+        let bulk_port = self.bulk_port;
         let zero_nonce_prefix = self.zero_nonce_prefix;
         let session_spawner = self.inner.stream_context.session_spawner.clone();
         let cc_link = self.cc_link.clone();
         let handler = self.build_conn_handler()?;
         build_rtp_mux_proxy_server(
             listen_addr.as_ref(),
-            bulk_listen_addr.as_deref(),
+            bulk_port,
             zero_nonce_prefix,
             handler,
             session_spawner,
@@ -136,29 +136,25 @@ pub enum RtpMuxProxyServerBuildError {
 }
 pub async fn build_rtp_mux_proxy_server(
     listen_addr: impl ToSocketAddrs + Clone + std::fmt::Debug,
-    bulk_listen_addr: Option<&str>,
+    bulk_port: Option<u16>,
     zero_nonce_prefix: bool,
     handler: MuxProxyHandler,
     session_spawner: SessionSpawner,
     cc_link: Option<rtp::cc::CcSignalHub>,
 ) -> Result<RtpMuxServer<MuxProxyHandler>, ListenerBindError> {
-    let bulk_listen_addr = match bulk_listen_addr {
-        Some(addr) => Some(
-            tokio::net::lookup_host(addr)
-                .await
-                .map_err(ListenerBindError)?
-                .next()
-                .ok_or_else(|| {
-                    ListenerBindError(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!("bulk listen address {addr:?} resolved to no socket address"),
-                    ))
-                })?,
-        ),
-        None => None,
-    };
+    let interactive_addr = tokio::net::lookup_host(listen_addr.clone())
+        .await
+        .map_err(ListenerBindError)?
+        .next()
+        .ok_or_else(|| {
+            ListenerBindError(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "interactive listen address resolved to no socket address",
+            ))
+        })?;
+    let bulk_listen_addr = bulk_port.map(|port| SocketAddr::new(interactive_addr.ip(), port));
     let server = ::rtp_mux::RtpMuxServer::bind(
-        listen_addr,
+        interactive_addr,
         ::rtp_mux::RtpMuxServerConfig {
             obfuscation_key: Some(::rtp_mux::ObfuscationKey::from_bytes(
                 *handler.stream.header_crypto().key(),
@@ -187,20 +183,29 @@ mod tests {
     }
 
     #[test]
-    fn server_config_accepts_opt_in_zero_nonce_prefix_and_rejects_flat_keys() {
+    fn server_config_owns_bulk_port_and_zero_nonce_prefix_and_rejects_old_keys() {
         let default = serde_json::from_str::<RtpMuxProxyServerConfig>(
             r#"{ "listen_addr": "127.0.0.1:7000", "rtp_mux": { "header_key": "aGVsbG8" } }"#,
         )
         .unwrap();
         assert!(!default.rtp_mux.zero_nonce_prefix);
+        assert_eq!(default.rtp_mux.bulk_port, None);
         let opted = serde_json::from_str::<RtpMuxProxyServerConfig>(
-            r#"{ "listen_addr": "127.0.0.1:7000", "rtp_mux": { "header_key": "aGVsbG8", "zero_nonce_prefix": true } }"#,
+            r#"{ "listen_addr": "127.0.0.1:7000", "rtp_mux": { "header_key": "aGVsbG8", "bulk_port": 123, "zero_nonce_prefix": true } }"#,
         )
         .unwrap();
         assert!(opted.rtp_mux.zero_nonce_prefix);
+        assert_eq!(opted.rtp_mux.bulk_port, Some(123));
         let old_flat = serde_json::from_str::<RtpMuxProxyServerConfig>(
             r#"{ "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8" }"#,
         );
         assert!(old_flat.is_err(), "flat listener keys must be rejected");
+        let old_bulk_addr = serde_json::from_str::<RtpMuxProxyServerConfig>(
+            r#"{ "listen_addr": "127.0.0.1:7000", "rtp_mux": { "header_key": "aGVsbG8", "bulk_listen_addr": "0.0.0.0:123" } }"#,
+        );
+        assert!(
+            old_bulk_addr.is_err(),
+            "bulk_listen_addr is replaced by the listener's bulk_port"
+        );
     }
 }

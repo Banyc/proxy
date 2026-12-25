@@ -232,10 +232,9 @@ mod tests {
             let listen_addr = Arc::from("localhost:0");
             let (connector_config, _updater) = connector_config_cell(ConnectorConfig {
                 bind: DualStackBind { v4: None, v6: None },
-                ..Default::default()
             });
             let mut connector_drivers = tokio::task::JoinSet::new();
-            let udp_connector = UdpConnector::new(connector_config.bind.clone());
+            let udp_connector = UdpConnector::new(connector_config.clone());
             let connector_table = Arc::new(build_concrete_stream_connector_table(
                 connector_config,
                 connector_reset,
