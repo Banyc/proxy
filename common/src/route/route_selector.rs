@@ -16,7 +16,7 @@ use crate::{proxy_runtime::connect::stream::StreamConnectorTable, ttl_cell::TtlC
 use super::{
     DisplayChain, GaugedRouteChain, HopConfig, PROBE_ROUND_INTERVAL, ProbeFutures, ProbeRtt,
     WeightedRouteChain, WeightedRouteChainBuildError, WeightedRouteChainBuilder,
-    chain_selection::{EligibilityGate, ScoredChain, chain_score, pick_weighted},
+    chain_selection::{EligibilityGate, RttSlot, ScoredChain, chain_score, pick_weighted},
 };
 
 /// Scores for the "Calculated scores" log line: each chain rendered by
@@ -223,10 +223,11 @@ impl NonEmptyRouteSelector {
         if self.chains.len() == 1 {
             return self.chains[0].weighted();
         }
-        let scores = self.score_store.read().unwrap().get().cloned();
-        let scores = match scores {
-            Some(scores) => scores,
-            None => {
+        let current_unreachable = self.unreachable_snapshot();
+        let cached = self.score_store.read().unwrap().get().cloned();
+        let scores = match cached {
+            Some(scores) if scores.unreachable.as_ref() == current_unreachable.as_ref() => scores,
+            _ => {
                 let scores: Arc<[_]> = self.scores().into();
                 info!(
                     kind = self.probe_kind,
@@ -234,19 +235,42 @@ impl NonEmptyRouteSelector {
                     "Calculated scores"
                 );
                 let sum = scores.iter().map(|(_, s)| *s).sum::<f64>();
-                let scores = Scores { scores, sum };
+                let scores = Scores {
+                    scores,
+                    sum,
+                    unreachable: current_unreachable,
+                };
                 self.score_store.write().unwrap().set(scores.clone());
                 scores
             }
         };
         let mut rng = rand::rng();
         if scores.sum == 0. {
-            let i = rng.random_range(0..scores.scores.len());
-            return self.chains[scores.scores[i].0].weighted();
+            let reachable: Vec<usize> = scores
+                .scores
+                .iter()
+                .map(|(index, _)| *index)
+                .filter(|index| !matches!(self.chains[*index].rtt_slot(), RttSlot::Unreachable))
+                .collect();
+            let candidates: Vec<usize> = if reachable.is_empty() {
+                scores.scores.iter().map(|(index, _)| *index).collect()
+            } else {
+                reachable
+            };
+            let i = rng.random_range(0..candidates.len());
+            return self.chains[candidates[i]].weighted();
         }
         let r = rng.random_range(0. ..scores.sum);
         let i = pick_weighted(&scores.scores, r);
         self.chains[i].weighted()
+    }
+
+    fn unreachable_snapshot(&self) -> Arc<[bool]> {
+        self.chains
+            .iter()
+            .map(|c| matches!(c.rtt_slot(), RttSlot::Unreachable))
+            .collect::<Vec<_>>()
+            .into()
     }
 
     fn scores(&self) -> Vec<(usize, f64)> {
@@ -296,6 +320,9 @@ type ScoreStore = TtlCell<Scores>;
 struct Scores {
     scores: Arc<[(usize, f64)]>,
     sum: f64,
+    /// Reachability at the time the scores were calculated; a later change
+    /// invalidates the cached scores instead of waiting for the TTL.
+    unreachable: Arc<[bool]>,
 }
 
 #[cfg(test)]
@@ -510,6 +537,85 @@ mod tests {
             saw[w] = true;
         }
         assert!(saw[1] && saw[2], "uniform fallback must reach both chains");
+    }
+
+    #[test]
+    fn a_chain_with_dead_probe_failures_is_excluded_by_the_gate() {
+        use super::super::rtt_stats::DEAD_CONSECUTIVE_FAILURES;
+
+        let mut probes = ProbeFutures::new();
+        let selector = NonEmptyRouteSelector::new(
+            vec![chain(1), chain(2)],
+            None::<Arc<dyn ProbeRtt + Send + Sync>>,
+            None,
+            Some(1.5),
+            CancellationToken::new(),
+            &mut probes,
+        )
+        .unwrap();
+        selector.chains[0].set_gauges_for_test(Some(Duration::from_millis(10)), Some(0.));
+        selector.chains[0].set_probe_failures_for_test(DEAD_CONSECUTIVE_FAILURES);
+        selector.chains[1].set_gauges_for_test(Some(Duration::from_millis(5000)), Some(0.));
+        for _ in 0..200 {
+            assert_eq!(
+                selector.choose_chain().weight,
+                2,
+                "a chain whose probes failed the dead threshold must not be selected"
+            );
+        }
+    }
+
+    #[test]
+    fn zero_sum_fallback_avoids_unreachable_chains_when_a_reachable_one_exists() {
+        use super::super::rtt_stats::DEAD_CONSECUTIVE_FAILURES;
+
+        let mut probes = ProbeFutures::new();
+        let selector = NonEmptyRouteSelector::new(
+            vec![chain(1), chain(2)],
+            None::<Arc<dyn ProbeRtt + Send + Sync>>,
+            None,
+            None,
+            CancellationToken::new(),
+            &mut probes,
+        )
+        .unwrap();
+        selector.chains[0].set_gauges_for_test(Some(Duration::from_millis(10)), Some(1.));
+        selector.chains[0].set_probe_failures_for_test(DEAD_CONSECUTIVE_FAILURES);
+        selector.chains[1].set_gauges_for_test(Some(Duration::from_millis(5000)), Some(1.));
+        for _ in 0..200 {
+            assert_eq!(
+                selector.choose_chain().weight,
+                2,
+                "with all scores zero the fallback must stay off the unreachable chain"
+            );
+        }
+    }
+
+    #[test]
+    fn cached_scores_refresh_when_a_chain_becomes_unreachable() {
+        use super::super::rtt_stats::DEAD_CONSECUTIVE_FAILURES;
+
+        let mut probes = ProbeFutures::new();
+        let selector = NonEmptyRouteSelector::new(
+            vec![chain(1), chain(2)],
+            None::<Arc<dyn ProbeRtt + Send + Sync>>,
+            None,
+            Some(1.5),
+            CancellationToken::new(),
+            &mut probes,
+        )
+        .unwrap();
+        selector.chains[0].set_gauges_for_test(Some(Duration::from_millis(10)), Some(0.));
+        selector.chains[1].set_gauges_for_test(Some(Duration::from_millis(5000)), Some(0.));
+        assert_eq!(selector.choose_chain().weight, 1);
+        selector.chains[0].set_probe_failures_for_test(DEAD_CONSECUTIVE_FAILURES);
+        for _ in 0..200 {
+            assert_eq!(
+                selector.choose_chain().weight,
+                2,
+                "a chain becoming unreachable must invalidate cached scores immediately"
+            );
+        }
     }
 
     #[test]

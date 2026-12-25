@@ -1,5 +1,10 @@
 use std::time::Duration;
 
+/// Consecutive failed probes after which a chain is treated as unreachable
+/// by the route selector. The prober also slows its cadence to the dead
+/// interval at this streak; a successful probe resets the streak.
+pub(crate) const DEAD_CONSECUTIVE_FAILURES: u32 = 5;
+
 const RTT_EWMA_ALPHA: f64 = 0.07;
 const RTT_MEDIAN_WINDOW: usize = 5;
 const RTTVAR_EWMA_BETA: f64 = 0.25;
@@ -49,10 +54,35 @@ pub(crate) fn ewma_loss(prev: Option<f64>, sample: f64) -> f64 {
 pub struct RttStats {
     pub srtt: Option<Duration>,
     pub rttvar: Option<Duration>,
+    consecutive_failures: u32,
     recent: Vec<Duration>,
 }
 
 impl RttStats {
+    pub(crate) fn note_probe_success(&mut self) {
+        self.consecutive_failures = 0;
+    }
+
+    pub(crate) fn note_probe_failure(&mut self) {
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+    }
+
+    pub(crate) fn consecutive_failures(&self) -> u32 {
+        self.consecutive_failures
+    }
+
+    /// A chain whose probe has failed `DEAD_CONSECUTIVE_FAILURES` times in a
+    /// row is excluded by the selector; recovery on a later successful probe
+    /// clears the streak and makes the chain eligible again.
+    pub(crate) fn is_unreachable(&self) -> bool {
+        self.consecutive_failures >= DEAD_CONSECUTIVE_FAILURES
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_consecutive_failures(&mut self, failures: u32) {
+        self.consecutive_failures = failures;
+    }
+
     pub(crate) fn apply_sample(&mut self, sample: Duration) {
         if self.recent.len() >= RTT_MEDIAN_WINDOW {
             self.recent.remove(0);
@@ -86,6 +116,23 @@ mod tests {
     use super::*;
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
+    }
+
+    #[test]
+    fn consecutive_probe_failures_mark_unreachable_and_success_clears_it() {
+        let mut stats = RttStats::default();
+        for _ in 0..DEAD_CONSECUTIVE_FAILURES - 1 {
+            stats.note_probe_failure();
+            assert!(!stats.is_unreachable());
+        }
+        stats.note_probe_failure();
+        assert!(stats.is_unreachable());
+        stats.note_probe_success();
+        assert!(
+            !stats.is_unreachable(),
+            "a successful probe must clear the dead streak"
+        );
+        assert_eq!(stats.consecutive_failures(), 0);
     }
 
     #[test]

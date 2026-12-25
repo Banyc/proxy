@@ -11,7 +11,7 @@ use tracing::{info, trace};
 use crate::{OptLog, clock::Clock, error::AnyError};
 
 use super::degradation::{RecyclePacer, RttDegradation};
-use super::rtt_stats::{RttStats, ewma_loss};
+use super::rtt_stats::{DEAD_CONSECUTIVE_FAILURES, RttStats, ewma_loss};
 use super::{PROBE_ROUND_INTERVAL, RouteChain};
 
 pub const PROBE_DEAD_INTERVAL: Duration = Duration::from_secs(60 * 2);
@@ -71,7 +71,6 @@ const PROBE_MEAN_INTERVAL_DEAD: Duration =
     Duration::from_millis(PROBE_DEAD_INTERVAL.as_millis() as u64 / PROBES_PER_INTERVAL as u64);
 const PROBE_MIN_INTERVAL: Duration = Duration::from_millis(500);
 const PROBE_MAX_INTERVAL: Duration = Duration::from_secs(60);
-const DEAD_CONSECUTIVE_FAILURES: u32 = 5;
 const RTT_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn poisson_interval(mean: Duration) -> Duration {
@@ -148,7 +147,6 @@ pub(crate) async fn probe_task(
     clock: Arc<dyn Clock>,
     cancellation: CancellationToken,
 ) {
-    let mut consecutive_failures: u32 = 0;
     let mut probes_since_log: u32 = 0;
     let mut degradation = RttDegradation::default();
     let mut pacer = RecyclePacer::new(clock.now());
@@ -190,22 +188,25 @@ pub(crate) async fn probe_task(
         if cancellation.is_cancelled() {
             break;
         }
-        let (rtt, rttvar, rtt_eff) = {
+        let (rtt, rttvar, rtt_eff, consecutive_failures) = {
             let mut store = rtt_stats_store.write().unwrap();
             if let Some(sample) = sample {
                 store.apply_sample(sample);
+                store.note_probe_success();
+            } else {
+                store.note_probe_failure();
             }
-            (store.srtt, store.rttvar, store.effective())
+            (
+                store.srtt,
+                store.rttvar,
+                store.effective(),
+                store.consecutive_failures(),
+            )
         };
         let loss = {
             let mut store = loss_store.write().unwrap();
             *store = Some(ewma_loss(*store, if sample.is_some() { 0. } else { 1. }));
             *store
-        };
-        consecutive_failures = if sample.is_some() {
-            0
-        } else {
-            consecutive_failures.saturating_add(1)
         };
         if reoptimize_pacer.allow(clock.now()) {
             let addresses = DisplayChain(&chain);
@@ -569,6 +570,95 @@ mod tests {
             *loss.read().unwrap(),
             Some(1.0),
             "every timed-out probe must count as a failure in the loss store"
+        );
+        cancellation.cancel();
+        while let Some(res) = tasks.join_next().await {
+            res.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn consecutive_failed_probes_mark_unreachable_and_a_success_clears_it() {
+        use std::sync::atomic::AtomicBool;
+
+        struct FlakyTracer {
+            calls: AtomicUsize,
+            failing: AtomicBool,
+        }
+        impl ProbeRtt for FlakyTracer {
+            fn probe_rtt(
+                &self,
+                _chain: &RouteChain,
+            ) -> Pin<Box<dyn Future<Output = ProbeOutcome> + Send + '_>> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                let failing = self.failing.load(Ordering::SeqCst);
+                Box::pin(async move {
+                    ProbeOutcome {
+                        rtt: if failing {
+                            Err(crate::error::AnyError::from("scripted probe failure"))
+                        } else {
+                            Ok(Duration::from_millis(10))
+                        },
+                        epilog: None,
+                    }
+                })
+            }
+        }
+
+        let tracer = Arc::new(FlakyTracer {
+            calls: AtomicUsize::new(0),
+            failing: AtomicBool::new(true),
+        });
+        let chain: Arc<RouteChain> = Arc::from(Vec::<crate::route::HopConfig>::new());
+        let rtt_stats = Arc::new(RwLock::new(RttStats::default()));
+        let loss = Arc::new(RwLock::new(None));
+        let cancellation = CancellationToken::new();
+        let mut tasks = tokio::task::JoinSet::new();
+        tasks.spawn(probe_task(
+            Arc::clone(&tracer) as Arc<dyn ProbeRtt + Send + Sync>,
+            chain,
+            Arc::clone(&rtt_stats),
+            loss,
+            Arc::new(crate::clock::SystemClock),
+            cancellation.clone(),
+        ));
+
+        async fn wait_for_calls(tracer: &FlakyTracer, expected: usize) {
+            for _ in 0..100 {
+                if tracer.calls.load(Ordering::SeqCst) >= expected {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+            panic!(
+                "probe task only reached {} calls, expected {expected}",
+                tracer.calls.load(Ordering::SeqCst)
+            );
+        }
+
+        // The first probe runs immediately; each 61 s advance crosses the
+        // longest inter-round sleep and runs the next one.
+        wait_for_calls(&tracer, 1).await;
+        assert!(!rtt_stats.read().unwrap().is_unreachable());
+        for round in 2..=DEAD_CONSECUTIVE_FAILURES {
+            tokio::time::advance(Duration::from_secs(61)).await;
+            wait_for_calls(&tracer, round as usize).await;
+            assert_eq!(
+                rtt_stats.read().unwrap().consecutive_failures(),
+                round,
+                "round {round} must be recorded as a failed probe"
+            );
+        }
+        assert!(
+            rtt_stats.read().unwrap().is_unreachable(),
+            "the dead threshold must make the chain unreachable"
+        );
+        tracer.failing.store(false, Ordering::SeqCst);
+        tokio::time::advance(Duration::from_secs(61)).await;
+        wait_for_calls(&tracer, DEAD_CONSECUTIVE_FAILURES as usize + 1).await;
+        assert!(
+            !rtt_stats.read().unwrap().is_unreachable(),
+            "a successful probe must clear the unreachable state"
         );
         cancellation.cancel();
         while let Some(res) = tasks.join_next().await {

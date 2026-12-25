@@ -207,20 +207,19 @@ impl GaugedRouteChain {
     }
 
     /// The RTT knowledge state for chain scoring: `Measured` once the probe
-    /// has produced a sample, `Unmeasured` until it has.
-    ///
-    /// The test build can additionally return `RttSlot::Unreachable` for a
-    /// chain whose injected probe state is a terminal failure, so the gate and
-    /// scoring rules for a dead probe stay pinned. No non-test build can reach
-    /// that: a probe that dies panics out of the generation `JoinSet` reap
-    /// rather than degrading into an observable state, so its gauges are never
-    /// left frozen behind a routing decision.
+    /// has produced a sample, `Unmeasured` until it has, and `Unreachable`
+    /// once the probe has failed `DEAD_CONSECUTIVE_FAILURES` times in a row
+    /// (or, in tests, its probe task has died).
     pub(crate) fn rtt_slot(&self) -> super::chain_selection::RttSlot {
         #[cfg(test)]
         if !self.probe_healthy() {
             return super::chain_selection::RttSlot::Unreachable;
         }
-        match self.rtt_eff() {
+        let store = self.rtt_stats.read().unwrap();
+        if store.is_unreachable() {
+            return super::chain_selection::RttSlot::Unreachable;
+        }
+        match store.effective() {
             Some(d) => super::chain_selection::RttSlot::Measured(d),
             None => super::chain_selection::RttSlot::Unmeasured,
         }
@@ -253,6 +252,14 @@ impl GaugedRouteChain {
             self.rtt_stats.write().unwrap().apply_sample(rtt_sample);
         }
         *self.loss.write().unwrap() = loss;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_probe_failures_for_test(&self, failures: u32) {
+        self.rtt_stats
+            .write()
+            .unwrap()
+            .set_consecutive_failures(failures);
     }
 
     #[cfg(test)]

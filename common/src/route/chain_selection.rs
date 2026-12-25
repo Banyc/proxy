@@ -15,15 +15,11 @@ pub(crate) enum RttSlot {
     /// The probe has never produced a sample (or no probe is configured).
     /// Treated neutrally — the RTT factor defaults to the reference RTT.
     Unmeasured,
-    /// The probe has died without an intentional cancel, so its gauges are
-    /// frozen and stale.  The chain is excluded from weighted selection and
-    /// dropped by the eligibility gate.
-    ///
-    /// Compiled only for the test build. No non-test build can produce a
-    /// dead-probe state — a probe that dies panics out of the generation
-    /// `JoinSet` reap — so production routing never sees this variant. It
-    /// exists so the scoring and gate rules for a dead probe stay pinned.
-    #[cfg(test)]
+    /// The chain has failed `DEAD_CONSECUTIVE_FAILURES` probes in a row (or,
+    /// in tests, its probe task died without an intentional cancel), so its
+    /// gauges are stale. The chain is excluded from weighted selection and
+    /// dropped by the eligibility gate; a successful probe clears the streak
+    /// and makes it eligible again.
     Unreachable,
 }
 
@@ -49,7 +45,6 @@ impl EligibilityGate {
             .filter_map(|c| match c.rtt {
                 RttSlot::Measured(d) => Some(d),
                 RttSlot::Unmeasured => None,
-                #[cfg(test)]
                 RttSlot::Unreachable => None,
             })
             .min()
@@ -62,7 +57,6 @@ impl EligibilityGate {
         chains.retain(|c| match c.rtt {
             RttSlot::Measured(d) => d <= cutoff,
             RttSlot::Unmeasured => true,
-            #[cfg(test)]
             RttSlot::Unreachable => false,
         });
         before - chains.len()
@@ -84,7 +78,6 @@ pub(crate) fn chain_score(weight: f64, loss: Option<f64>, rtt: RttSlot) -> f64 {
     let r0 = RTT_REF.as_secs_f64();
     let loss = loss.unwrap_or(0.).clamp(0., 1.);
     let rtt_factor = match rtt {
-        #[cfg(test)]
         RttSlot::Unreachable => 0.,
         RttSlot::Unmeasured => (0.5_f64).powi(RTT_EXP),
         RttSlot::Measured(d) => (1. / (1. + d.as_secs_f64() / r0)).powi(RTT_EXP),

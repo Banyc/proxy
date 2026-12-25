@@ -1019,6 +1019,39 @@ timeout only lowers a score and slows the cadence, and a recycle needs five
 consecutive probes at 3x the best `srtt` behind a 600 s pacer, so neither
 fires on the field's transient spike.
 
+## The route-selector dead-chain exclusion
+
+A chain whose probe fails `DEAD_CONSECUTIVE_FAILURES` (5, the existing
+prober constant that also selects the dead probe cadence) times in a row is
+now `RttSlot::Unreachable` in production, not only in test builds.
+`probe_task` records each outcome in `RttStats`: failures increment the
+consecutive-failure streak, a successful sample clears it, and
+`GaugedRouteChain::rtt_slot` reports `Unreachable` at the threshold. The
+eligibility gate already drops `Unreachable` chains and `chain_score` gives
+them zero; the selector now also invalidates its cached score snapshot when
+any chain's reachability changes, and its zero-total-score fallback prefers
+reachable chains over unreachable ones (falling back to the old uniform
+choice only when every candidate is unreachable, so no-selector panic and the
+existing all-dead test are preserved).
+
+The default-tier assertions are:
+
+- `common::route::rtt_stats::tests::consecutive_probe_failures_mark_unreachable_and_success_clears_it`
+  — pins the threshold boundary and the success reset.
+- `common::route::prober::tests::consecutive_failed_probes_mark_unreachable_and_a_success_clears_it`
+  — drives the real `probe_task` through the threshold and a recovery.
+- `common::route::route_selector::tests::a_chain_with_dead_probe_failures_is_excluded_by_the_gate`
+  — a dead chain loses to a healthy slower one even with stale fast gauges.
+- `common::route::route_selector::tests::zero_sum_fallback_avoids_unreachable_chains_when_a_reachable_one_exists`
+  — the zero-sum fallback does not reinstate an unreachable chain.
+- `common::route::route_selector::tests::cached_scores_refresh_when_a_chain_becomes_unreachable`
+  — cached scores are refreshed as soon as a chain turns unreachable, rather
+  than waiting out the 30 s score TTL.
+
+No threshold, arm, window or tier of the tri-mandate battery is changed; this
+is proxy-side route selection only, and the existing `rtt_stats` boundary tests
+remain unchanged.
+
 ## Residual limitations
 
 The checker is regex-and-brace-counting, the same tool level as the netem_test
