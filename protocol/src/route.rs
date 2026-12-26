@@ -8,9 +8,6 @@ use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::stream_proto::streams::rtp::RtpHopConfig;
-use crate::stream_proto::streams::rtp_mux::{RtpMuxHopConfig, RtpMuxPorts};
-
 /// A protocol-owned hop parser. Each protocol module implements this next to
 /// its own config schema, address parsing, and dial-parameter codec.
 pub trait HopProtocolSpec: Send + Sync {
@@ -26,7 +23,7 @@ pub trait HopProtocolSpec: Send + Sync {
 
 pub struct ParsedHop {
     pub address: RouteAddr,
-    pub protocol: HopProtocolConfig,
+    pub auth: HopAuthConfig,
     pub stream_obfuscation: StreamObfuscation,
 }
 
@@ -36,58 +33,26 @@ pub struct HopAuthConfig {
     pub payload_crypto: Option<tokio_chacha20::config::Config>,
 }
 
-/// Protocol-owned per-hop configuration. The address scheme chooses exactly
-/// one variant, so an option for one transport is never accepted on another.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HopProtocolConfig {
-    Udp(HopAuthConfig),
-    Tcp(HopAuthConfig),
-    TcpMux(HopAuthConfig),
-    Kcp(HopAuthConfig),
-    Mptcp(HopAuthConfig),
-    Rtp(RtpHopConfig),
-    RtpMux(RtpMuxHopConfig),
-    RevTunTcp(HopAuthConfig),
-    RevTunRtp(HopAuthConfig),
-}
-
-impl HopProtocolConfig {
-    pub fn auth(&self) -> &HopAuthConfig {
-        match self {
-            Self::Udp(auth)
-            | Self::Tcp(auth)
-            | Self::TcpMux(auth)
-            | Self::Kcp(auth)
-            | Self::Mptcp(auth)
-            | Self::RevTunTcp(auth)
-            | Self::RevTunRtp(auth) => auth,
-            Self::Rtp(rtp) => &rtp.auth,
-            Self::RtpMux(rtp_mux) => &rtp_mux.auth,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct HopConfig {
     /// The conn's name, kept from the config key (or an inline `name`
     /// field) so logs can print it instead of the raw address.
     pub name: Option<Arc<str>>,
     pub address: RouteAddr,
-    pub protocol: HopProtocolConfig,
+    pub auth: HopAuthConfig,
     pub stream_obfuscation: StreamObfuscation,
 }
 impl HopConfig {
     pub fn from_parts(
         name: Option<Arc<str>>,
         address: RouteAddr,
-        protocol: HopProtocolConfig,
+        auth: HopAuthConfig,
         stream_obfuscation: StreamObfuscation,
     ) -> Self {
         Self {
             name,
             address,
-            protocol,
+            auth,
             stream_obfuscation,
         }
     }
@@ -96,41 +61,19 @@ impl HopConfig {
         self.stream_obfuscation.clone()
     }
 
-    pub fn rtp_mux_ports(&self) -> Option<RtpMuxPorts> {
-        match &self.protocol {
-            HopProtocolConfig::RtpMux(rtp_mux) => Some(rtp_mux.ports),
-            _ => None,
-        }
-    }
-
-    pub fn rtp_mux_bulk_port(&self) -> Option<u16> {
-        self.rtp_mux_ports().map(RtpMuxPorts::bulk_port)
-    }
-
     pub fn header_crypto(&self) -> &tokio_chacha20::config::Config {
-        &self.protocol.auth().header_crypto
+        &self.auth.header_crypto
     }
 
     pub fn payload_crypto(&self) -> Option<&tokio_chacha20::config::Config> {
-        self.protocol.auth().payload_crypto.as_ref()
+        self.auth.payload_crypto.as_ref()
     }
 
     pub fn with_payload_crypto(
         mut self,
         payload_crypto: Option<tokio_chacha20::config::Config>,
     ) -> Self {
-        let auth = match &mut self.protocol {
-            HopProtocolConfig::Udp(auth)
-            | HopProtocolConfig::Tcp(auth)
-            | HopProtocolConfig::TcpMux(auth)
-            | HopProtocolConfig::Kcp(auth)
-            | HopProtocolConfig::Mptcp(auth)
-            | HopProtocolConfig::RevTunTcp(auth)
-            | HopProtocolConfig::RevTunRtp(auth) => auth,
-            HopProtocolConfig::Rtp(rtp) => &mut rtp.auth,
-            HopProtocolConfig::RtpMux(rtp_mux) => &mut rtp_mux.auth,
-        };
-        auth.payload_crypto = payload_crypto;
+        self.auth.payload_crypto = payload_crypto;
         self
     }
 }
@@ -254,7 +197,7 @@ impl<'de> Deserialize<'de> for HopConfig {
         Ok(HopConfig {
             name: seed.name,
             address: parsed.address,
-            protocol: parsed.protocol,
+            auth: parsed.auth,
             stream_obfuscation: parsed.stream_obfuscation,
         })
     }
@@ -285,23 +228,10 @@ pub enum HopConfigBuildError {
         found: String,
         expected: &'static str,
     },
-    #[error("rtpmux hop requires explicit interactive and bulk ports in rtp_mux.ports")]
-    RtpMuxPortsRequired,
-    #[error("rtpmux address `{0}` must not include a port; put both ports in rtp_mux.ports")]
-    RtpMuxPortInAddress(String),
-    #[error("invalid rtpmux host address `{0}`")]
-    InvalidRtpMuxAddress(String),
-    #[error("invalid reverse tunnel name: {0}")]
-    InvalidReverseTunnelName(String),
+    #[error("{0}")]
+    Protocol(String),
     #[error("invalid hop address `{0}`")]
     InvalidAddress(String),
-    #[error(
-        "rtpmux address port {address_port} must equal rtp_mux.ports.interactive {interactive_port}"
-    )]
-    RtpMuxInteractivePortMismatch {
-        address_port: u16,
-        interactive_port: u16,
-    },
 }
 
 pub type RouteChain = [HopConfig];

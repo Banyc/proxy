@@ -81,10 +81,9 @@ pub fn parse_reverse_tunnel_addr(
     protocol: &str,
     name: &str,
 ) -> Result<RouteAddr, crate::route::HopConfigBuildError> {
-    validate_reverse_tunnel_name(name)
-        .map_err(crate::route::HopConfigBuildError::InvalidReverseTunnelName)?;
+    validate_reverse_tunnel_name(name).map_err(crate::route::HopConfigBuildError::Protocol)?;
     let address = InternetAddr::from_host_and_port(name, 0).map_err(|_| {
-        crate::route::HopConfigBuildError::InvalidReverseTunnelName(name.to_string())
+        crate::route::HopConfigBuildError::Protocol(format!("invalid reverse tunnel name `{name}`"))
     })?;
     Ok(RouteAddr::new(
         protocol,
@@ -116,7 +115,7 @@ impl crate::route::HopProtocolSpec for RevTunTcpHopSpec {
         let address = parse_reverse_tunnel_addr(REVERSE_TUNNEL_TCP_PROTOCOL, host_part)?;
         Ok(crate::route::ParsedHop {
             address,
-            protocol: crate::route::HopProtocolConfig::RevTunTcp(auth),
+            auth,
             stream_obfuscation: common::proxy_runtime::connect::stream::StreamObfuscation::default(
             ),
         })
@@ -144,7 +143,7 @@ impl crate::route::HopProtocolSpec for RevTunRtpHopSpec {
         let address = parse_reverse_tunnel_addr(REVERSE_TUNNEL_RTP_PROTOCOL, host_part)?;
         Ok(crate::route::ParsedHop {
             address,
-            protocol: crate::route::HopProtocolConfig::RevTunRtp(auth),
+            auth,
             stream_obfuscation: common::proxy_runtime::connect::stream::StreamObfuscation::default(
             ),
         })
@@ -161,19 +160,18 @@ pub fn hop_config(
         header_crypto,
         payload_crypto,
     };
-    let protocol = match address.protocol() {
-        REVERSE_TUNNEL_TCP_PROTOCOL => crate::route::HopProtocolConfig::RevTunTcp(auth),
-        REVERSE_TUNNEL_RTP_PROTOCOL => crate::route::HopProtocolConfig::RevTunRtp(auth),
-        other => {
-            return Err(crate::route::HopConfigBuildError::UnsupportedProtocol(
-                Arc::from(other),
-            ));
-        }
-    };
+    if !matches!(
+        address.protocol(),
+        REVERSE_TUNNEL_TCP_PROTOCOL | REVERSE_TUNNEL_RTP_PROTOCOL
+    ) {
+        return Err(crate::route::HopConfigBuildError::UnsupportedProtocol(
+            Arc::from(address.protocol()),
+        ));
+    }
     Ok(crate::route::HopConfig::from_parts(
         name,
         address,
-        protocol,
+        auth,
         common::proxy_runtime::connect::stream::StreamObfuscation::default(),
     ))
 }

@@ -23,7 +23,7 @@ impl crate::route::HopProtocolSpec for TcpHopSpec {
         let address = crate::route::parse_plain_address(raw_address)?;
         Ok(crate::route::ParsedHop {
             address,
-            protocol: crate::route::HopProtocolConfig::Tcp(auth),
+            auth,
             stream_obfuscation: common::proxy_runtime::connect::stream::StreamObfuscation::default(
             ),
         })
@@ -43,7 +43,7 @@ pub fn hop_config(
     Ok(crate::route::HopConfig::from_parts(
         name,
         address,
-        crate::route::HopProtocolConfig::Tcp(auth),
+        auth,
         common::proxy_runtime::connect::stream::StreamObfuscation::default(),
     ))
 }

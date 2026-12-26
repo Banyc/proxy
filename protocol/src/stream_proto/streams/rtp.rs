@@ -355,13 +355,6 @@ impl loading::ReloadIdentity for RtpProxyServerBuilder {
     }
 }
 
-/// Protocol-owned hop config for the `rtp` transport.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct RtpHopConfig {
-    pub auth: crate::route::HopAuthConfig,
-    pub zero_nonce_prefix: bool,
-}
-
 pub fn encode_rtp_dial_params(zero_nonce_prefix: bool) -> RouteAddrParams {
     RouteAddrParams::from_bytes(vec![u8::from(zero_nonce_prefix)])
 }
@@ -409,10 +402,7 @@ impl crate::route::HopProtocolSpec for RtpHopSpec {
         );
         Ok(crate::route::ParsedHop {
             address,
-            protocol: crate::route::HopProtocolConfig::Rtp(RtpHopConfig {
-                auth,
-                zero_nonce_prefix: seed.zero_nonce_prefix,
-            }),
+            auth,
             stream_obfuscation,
         })
     }
@@ -443,10 +433,7 @@ pub fn hop_config(
     Ok(crate::route::HopConfig::from_parts(
         name,
         address,
-        crate::route::HopProtocolConfig::Rtp(RtpHopConfig {
-            auth,
-            zero_nonce_prefix,
-        }),
+        auth,
         stream_obfuscation,
     ))
 }

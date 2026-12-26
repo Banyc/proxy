@@ -1097,9 +1097,11 @@ identity, `RouteAddrParams`, `StreamObfuscation` (key + opaque params), the
 `RouteHop` trait, and generic routing/pool plumbing. Each protocol module owns
 its hop parser (`HopProtocolSpec`), address display, dial-parameter codec, and
 stream obfuscation construction; `protocol::route` is only the generic
-container and spec table. `HopConfig` deserialization flattens the protocol
-block and dispatches by scheme to the owning module, so no protocol-specific
-parsing or parameter logic lives in `common` or in a central match.
+container and spec table. `HopConfig` deserialization flattens the protocol block and dispatches by
+scheme to the owning module, and `HopConfig` carries only generic fields
+(`address`, `auth`, `stream_obfuscation`); there is no central protocol enum
+and no protocol-specific error variant. No protocol-specific parsing,
+parameter, or error logic lives in `common` or in a central match.
 
 Default-tier tests pinning this:
 

@@ -24,7 +24,7 @@ use protocol::{
     access_server::{self},
     proxy_server::{ProxyServerConfig, ProxyServerLoader, ProxyServerLoaderSnapshot},
     reverse_tunnel::{ReverseTunnelConfig, ReverseTunnelLoader, ReverseTunnelLoaderSnapshot},
-    route::{HopConfig, HopProtocolConfig, StreamPoolBuilder},
+    route::{HopConfig, StreamPoolBuilder},
     stream_proto::connect::build_concrete_stream_connector_table,
 };
 use rtp::cc::CcSignalHub;
@@ -482,10 +482,20 @@ mod tests {
             config.connector.bind.v4.is_none() && config.connector.bind.v6.is_none(),
             "the example connector has no fixed bind"
         );
-        assert!(matches!(
-            config.stream.upstream.get("rtpmux1").map(|h| &h.protocol),
-            Some(HopProtocolConfig::RtpMux(_))
-        ));
+        let rtpmux1 = config.stream.upstream.get("rtpmux1").expect("rtpmux1 hop");
+        assert_eq!(rtpmux1.address.protocol(), "rtpmux");
+        assert_eq!(
+            rtpmux1.address.display(),
+            "rtpmux://proxy.example.org:82/83"
+        );
+        let (ports, zero_nonce_prefix) =
+            protocol::stream_proto::streams::rtp_mux::decode_rtp_mux_dial_params(
+                rtpmux1.address.params(),
+            )
+            .expect("rtpmux1 carries explicit ports");
+        assert_eq!(ports.interactive_port(), 82);
+        assert_eq!(ports.bulk_port(), 83);
+        assert!(!zero_nonce_prefix);
     }
 
     /// The release notes in `local/deploy/deploy.toml` say the process-wide

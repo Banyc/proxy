@@ -343,28 +343,39 @@ pub fn decode_rtp_mux_dial_params(params: &RouteAddrParams) -> Option<(RtpMuxPor
     Some((RtpMuxPorts::new(interactive, bulk).ok()?, bytes[0] != 0))
 }
 
+#[derive(Debug, Error)]
+pub enum RtpMuxHopBuildError {
+    #[error("rtpmux address `{0}` must not include a port; put both ports in rtp_mux.ports")]
+    PortInAddress(String),
+    #[error("invalid rtpmux host address `{0}`")]
+    InvalidHost(String),
+    #[error(
+        "rtpmux address port {address_port} must equal rtp_mux.ports.interactive {interactive_port}"
+    )]
+    InteractivePortMismatch {
+        address_port: u16,
+        interactive_port: u16,
+    },
+}
+
 pub fn parse_rtpmux_host(
     host: &str,
     ports: RtpMuxPorts,
     zero_nonce_prefix: bool,
-) -> Result<RouteAddr, crate::route::HopConfigBuildError> {
+) -> Result<RouteAddr, RtpMuxHopBuildError> {
     let host = host.trim();
     if host.is_empty() {
-        return Err(crate::route::HopConfigBuildError::InvalidRtpMuxAddress(
-            host.to_string(),
-        ));
+        return Err(RtpMuxHopBuildError::InvalidHost(host.to_string()));
     }
     let bracketed = host
         .strip_prefix('[')
         .and_then(|rest| rest.strip_suffix(']'));
     let raw_host = bracketed.unwrap_or(host);
     if bracketed.is_none() && raw_host.parse::<IpAddr>().is_err() && raw_host.contains(':') {
-        return Err(crate::route::HopConfigBuildError::RtpMuxPortInAddress(
-            host.to_string(),
-        ));
+        return Err(RtpMuxHopBuildError::PortInAddress(host.to_string()));
     }
     let address = InternetAddr::from_host_and_port(raw_host, ports.interactive_port())
-        .map_err(|_| crate::route::HopConfigBuildError::InvalidRtpMuxAddress(host.to_string()))?;
+        .map_err(|_| RtpMuxHopBuildError::InvalidHost(host.to_string()))?;
     Ok(RouteAddr::new(
         "rtpmux",
         address.clone(),
@@ -372,14 +383,6 @@ pub fn parse_rtpmux_host(
         format!("rtpmux://{address}/{}", ports.bulk_port()),
         RouteAddrKind::Direct,
     ))
-}
-
-/// Protocol-owned hop config for the `rtp_mux` transport.
-#[derive(Debug, Clone, Serialize)]
-pub struct RtpMuxHopConfig {
-    pub auth: crate::route::HopAuthConfig,
-    pub zero_nonce_prefix: bool,
-    pub ports: RtpMuxPorts,
 }
 
 pub struct RtpMuxHopSpec;
@@ -409,18 +412,15 @@ impl crate::route::HopProtocolSpec for RtpMuxHopSpec {
             .map_err(|e| crate::route::HopConfigBuildError::InvalidAddress(e.to_string()))?;
         let auth = crate::route::build_auth::<serde_json::Error>(seed.header_key, seed.payload_key)
             .map_err(|e| crate::route::HopConfigBuildError::InvalidAddress(e.to_string()))?;
-        let address = parse_rtpmux_host(host_part, seed.ports, seed.zero_nonce_prefix)?;
+        let address = parse_rtpmux_host(host_part, seed.ports, seed.zero_nonce_prefix)
+            .map_err(|e| crate::route::HopConfigBuildError::Protocol(e.to_string()))?;
         let stream_obfuscation = common::proxy_runtime::connect::stream::StreamObfuscation::new(
             Some(*auth.header_crypto.key()),
             encode_rtp_mux_dial_params(seed.ports, seed.zero_nonce_prefix),
         );
         Ok(crate::route::ParsedHop {
             address,
-            protocol: crate::route::HopProtocolConfig::RtpMux(RtpMuxHopConfig {
-                auth,
-                zero_nonce_prefix: seed.zero_nonce_prefix,
-                ports: seed.ports,
-            }),
+            auth,
             stream_obfuscation,
         })
     }
@@ -440,12 +440,13 @@ pub fn hop_config(
         });
     }
     if address.address().port() != ports.interactive_port() {
-        return Err(
-            crate::route::HopConfigBuildError::RtpMuxInteractivePortMismatch {
+        return Err(crate::route::HopConfigBuildError::Protocol(
+            RtpMuxHopBuildError::InteractivePortMismatch {
                 address_port: address.address().port(),
                 interactive_port: ports.interactive_port(),
-            },
-        );
+            }
+            .to_string(),
+        ));
     }
     let auth = crate::route::HopAuthConfig {
         header_crypto,
@@ -465,11 +466,7 @@ pub fn hop_config(
     Ok(crate::route::HopConfig::from_parts(
         name,
         address,
-        crate::route::HopProtocolConfig::RtpMux(RtpMuxHopConfig {
-            auth,
-            zero_nonce_prefix: false,
-            ports,
-        }),
+        auth,
         stream_obfuscation,
     ))
 }
@@ -488,8 +485,6 @@ mod hop_tests {
         let hop = conn(
             r#"{"address": "rtpmux://127.0.0.1", "rtp_mux": {"header_key": "aGVsbG8", "ports": {"interactive": 4500, "bulk": 123}}}"#,
         );
-        assert_eq!(hop.rtp_mux_ports().unwrap().interactive_port(), 4500);
-        assert_eq!(hop.rtp_mux_ports().unwrap().bulk_port(), 123);
         assert_eq!(hop.address.address().port(), 4500);
         assert_eq!(hop.address.display(), "rtpmux://127.0.0.1:4500/123");
         assert_eq!(
