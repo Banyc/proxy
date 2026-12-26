@@ -2,14 +2,12 @@
 //! registers its name, and dispatches accepted streams/UDP flows to the
 //! stream/UDP proxy handlers.
 
-use std::{future::Future, io, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
-use super::{ReverseTunnelTransport, validate_reverse_tunnel_name};
-use ae::anti_replay::ValidatorRef;
+use super::{ReverseTunnelInitiatorTransport, validate_reverse_tunnel_name};
 use common::{
     clock::{Clock, SystemClock},
     error::AnyResult,
-    header::codec::{timed_read_header_async, timed_write_header_async},
     loading,
     proxy_runtime::{
         addr::RouteAddr,
@@ -17,22 +15,18 @@ use common::{
         context::{Runtime, StreamRuntime},
     },
     session::log_rejection,
-    stream_runtime::{IoConnection, StreamServerHandleConn},
 };
 use metrics::counter;
-use mux::{LaneClass, MuxError, spawn_mux_no_reconnection};
-use tokio::task::JoinSet;
 use tracing::warn;
 
 use crate::stream_proto::streams::mux::{
-    AddressedMuxStream, MuxProxyConnHandler, SocketAddrPair, client_mux_config, dispatch_mux_flow,
+    AddressedMuxStream, MuxProxyConnHandler, MuxUdpFlowHandler, SocketAddrPair, dispatch_mux_flow,
 };
 
 use super::{
     loading::{BuildError, ReverseTunnelInitiatorConfig},
-    wire::{
-        REGISTER_VERSION, RegisterRequest, RegisterResponse, ReverseTunnelSessionError, mux_result,
-    },
+    transport::ReverseTunnelInitiatorContext,
+    wire::ReverseTunnelSessionError,
 };
 
 pub(crate) const INITIAL_RECONNECT_DELAY: Duration = Duration::from_millis(250);
@@ -80,10 +74,8 @@ impl ReconnectBackoff {
 pub struct ReverseTunnelInitiatorHandler {
     pub(crate) name: Arc<str>,
     pub(crate) responder_addr: RouteAddr,
-    pub(crate) transport: ReverseTunnelTransport,
+    pub(crate) transport: Arc<dyn ReverseTunnelInitiatorTransport>,
     pub(crate) registration_crypto: tokio_chacha20::config::Config,
-    pub(crate) zero_nonce_prefix: bool,
-    pub(crate) bulk_port: Option<u16>,
     pub(crate) stream_proxy: Arc<StreamProxyConnHandler>,
     pub(crate) udp_proxy: Arc<UdpProxyConnHandler>,
     pub(crate) stream_runtime: StreamRuntime,
@@ -185,139 +177,25 @@ where
 async fn run_initiator_session(
     handler: Arc<ReverseTunnelInitiatorHandler>,
 ) -> Result<(), ReverseTunnelSessionError> {
-    match handler.transport {
-        ReverseTunnelTransport::Tcp => run_tcp_initiator(handler).await,
-        ReverseTunnelTransport::Rtp => run_rtp_initiator(handler).await,
-    }
-}
-
-async fn run_tcp_initiator(
-    handler: Arc<ReverseTunnelInitiatorHandler>,
-) -> Result<(), ReverseTunnelSessionError> {
-    let (mut stream, addr) =
-        connect_concrete(&handler.responder_addr, &handler.stream_runtime).await?;
-    send_registration(&mut stream, &handler).await?;
-    let pair = SocketAddrPair {
-        local_addr: stream.local_addr()?,
-        peer_addr: addr,
+    let ctx = ReverseTunnelInitiatorContext {
+        name: Arc::clone(&handler.name),
+        responder_addr: handler.responder_addr.clone(),
+        registration_crypto: handler.registration_crypto.clone(),
+        stream_runtime: handler.stream_runtime.clone(),
     };
-    let (reader, writer) = tokio::io::split(stream);
-    let mut supervisor = JoinSet::new();
-    let (_opener, accepter) =
-        spawn_mux_no_reconnection(reader, writer, client_mux_config(), &mut supervisor);
-    counter!("revtun.session.connected").increment(1);
-    run_tcp_accepter(accepter, pair, handler, supervisor).await
-}
-
-async fn run_rtp_initiator(
-    handler: Arc<ReverseTunnelInitiatorHandler>,
-) -> Result<(), ReverseTunnelSessionError> {
-    let sock_addrs = handler.responder_addr.address().to_socket_addrs().await?;
-    let mut last_error = None;
-    for addr in sock_addrs.iter().copied() {
-        let connector_table = Arc::clone(&handler.stream_runtime.connector_table);
-        let bind: rtp_mux::BindSelector = Arc::new(move |peer| connector_table.bind_addr_for(peer));
-        let mut connector_config = rtp_mux::RtpMuxConnectorConfig::standard(bind)
-            .with_obfuscation_key(Some(rtp_mux::ObfuscationKey::from_bytes(
-                *handler.registration_crypto.key(),
-            )))
-            .with_zero_nonce_prefix(handler.zero_nonce_prefix);
-        if let Some(bulk_port) = handler.bulk_port {
-            connector_config.bulk_addr = Arc::new(move |interactive: SocketAddr| {
-                Ok(SocketAddr::new(interactive.ip(), bulk_port))
-            });
-        }
-        match rtp_mux::connect_bidirectional_session(addr, connector_config).await {
-            Ok(session) => {
-                let (opener, accepter, pair, driver) = session.into_parts();
-                let (reader, writer) = opener
-                    .open(LaneClass::Interactive)
-                    .await
-                    .map_err(|error| ReverseTunnelSessionError::Mux(format!("{error:?}")))?;
-                let mut registration = tokio_chacha20::stream::DuplexStream::new(reader, writer);
-                send_registration(&mut registration, &handler).await?;
-                drop(registration);
-                drop(opener);
-                counter!("revtun.session.connected").increment(1);
-                return run_rtp_accepter(accepter, pair.into(), handler, driver).await;
-            }
-            Err(error) => last_error = Some(error),
-        }
-    }
-    Err(last_error
-        .unwrap_or_else(|| io::Error::other("responder resolved to no addresses"))
-        .into())
-}
-
-async fn send_registration<Stream>(
-    stream: &mut Stream,
-    handler: &ReverseTunnelInitiatorHandler,
-) -> Result<(), ReverseTunnelSessionError>
-where
-    Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    timed_write_header_async(
-        stream,
-        &RegisterRequest {
-            version: REGISTER_VERSION,
-            name: Arc::clone(&handler.name),
-        },
-        *handler.registration_crypto.key(),
-        common::STREAM_IO_TIMEOUT,
-    )
-    .await?;
-    let validator = ValidatorRef::Replay(&handler.stream_runtime.replay_validator);
-    let response: RegisterResponse = timed_read_header_async(
-        stream,
-        *handler.registration_crypto.key(),
-        &validator,
-        common::STREAM_IO_TIMEOUT,
-    )
-    .await?;
-    response
-        .result
-        .map_err(ReverseTunnelSessionError::Registration)
-}
-
-async fn run_tcp_accepter(
-    mut accepter: mux::StreamAccepter,
-    addr: SocketAddrPair,
-    handler: Arc<ReverseTunnelInitiatorHandler>,
-    mut supervisor: JoinSet<MuxError>,
-) -> Result<(), ReverseTunnelSessionError> {
+    let session = handler.transport.connect(ctx).await?;
+    let super::transport::ReverseTunnelInitiatorSession {
+        mut accepter,
+        mut driver,
+        addr,
+    } = session;
     loop {
         tokio::select! {
             accepted = accepter.accept() => {
-                let (reader, writer) =
-                    accepted.map_err(|_| ReverseTunnelSessionError::Closed)?;
+                let (reader, writer) = accepted?;
                 dispatch_tunnel_flow(reader, writer, addr, &handler);
             }
-            result = supervisor.join_next() => {
-                return Err(ReverseTunnelSessionError::Mux(format!(
-                    "{:?}",
-                    mux_result(result)
-                )));
-            }
-        }
-    }
-}
-
-async fn run_rtp_accepter(
-    mut accepter: mux::DualStreamAccepter,
-    addr: SocketAddrPair,
-    handler: Arc<ReverseTunnelInitiatorHandler>,
-    mut driver: rtp_mux::BidirectionalSessionDriver,
-) -> Result<(), ReverseTunnelSessionError> {
-    loop {
-        tokio::select! {
-            accepted = accepter.accept() => {
-                let (reader, writer, _) =
-                    accepted.map_err(|_| ReverseTunnelSessionError::Closed)?;
-                dispatch_tunnel_flow(reader, writer, addr, &handler);
-            }
-            error = &mut driver => {
-                return Err(ReverseTunnelSessionError::Mux(format!("{error:?}")));
-            }
+            error = driver.wait() => return Err(error),
         }
     }
 }
@@ -362,35 +240,18 @@ struct TunnelMuxFlowHandler {
     udp: Arc<UdpProxyConnHandler>,
 }
 impl loading::HandleConn for TunnelMuxFlowHandler {}
-impl StreamServerHandleConn for TunnelMuxFlowHandler {
+impl common::stream_runtime::StreamServerHandleConn for TunnelMuxFlowHandler {
     async fn handle_stream<Stream>(&self, stream: Stream)
     where
-        Stream: IoConnection + std::fmt::Debug,
+        Stream: common::stream_runtime::IoConnection + std::fmt::Debug,
     {
         self.stream.handle_stream(stream).await;
     }
 }
 impl MuxProxyConnHandler for TunnelMuxFlowHandler {
-    fn udp_proxy(&self) -> Option<&UdpProxyConnHandler> {
-        Some(&self.udp)
+    fn udp_flow_handler(&self) -> Option<&dyn MuxUdpFlowHandler> {
+        Some(self.udp.as_ref())
     }
-}
-
-async fn connect_concrete(
-    addr: &RouteAddr,
-    runtime: &StreamRuntime,
-) -> Result<(Box<dyn IoConnection>, SocketAddr), ReverseTunnelSessionError> {
-    let sock_addrs = addr.address().to_socket_addrs().await?;
-    runtime
-        .connector_table
-        .timed_connect_any(
-            addr.protocol(),
-            sock_addrs.iter().copied(),
-            common::proxy_runtime::connect::stream::StreamObfuscation::default(),
-            common::STREAM_IO_TIMEOUT,
-        )
-        .await
-        .map_err(Into::into)
 }
 
 #[derive(Debug)]
@@ -405,8 +266,11 @@ impl ReverseTunnelInitiatorBuilder {
         runtime: Runtime,
     ) -> Result<Self, BuildError> {
         validate_reverse_tunnel_name(&config.name).map_err(|_| BuildError::InvalidName)?;
-        let transport = initiator_transport(&config.responder_addr)?;
-        let key = Arc::from(format!("{}://{}", transport.protocol(), config.name));
+        let key = Arc::from(format!(
+            "{}://{}",
+            config.protocol.virtual_protocol(),
+            config.name
+        ));
         Ok(Self {
             key,
             config,
@@ -414,7 +278,6 @@ impl ReverseTunnelInitiatorBuilder {
         })
     }
     pub(crate) fn handler(self) -> Result<ReverseTunnelInitiatorHandler, BuildError> {
-        let transport = initiator_transport(&self.config.responder_addr)?;
         let registration_crypto = self
             .config
             .protocol
@@ -422,30 +285,28 @@ impl ReverseTunnelInitiatorBuilder {
             .build()
             .map_err(|error| BuildError::HeaderCrypto(error.source.to_string()))?;
         let payload_crypto = build_payload_crypto(self.config.protocol.payload_key().cloned())?;
-        let zero_nonce_prefix = self.config.protocol.zero_nonce_prefix();
-        let bulk_port = self.config.protocol.bulk_port();
+        let responder_addr = self.config.protocol.responder_addr().clone();
+        let allow_loopback = self.config.allow_loopback;
         let stream_proxy = Arc::new(StreamProxyConnHandler::new(
             registration_crypto.clone(),
             payload_crypto.clone(),
             self.runtime.stream.clone(),
             self.key.clone(),
-            self.config.allow_loopback,
+            allow_loopback,
             SpeedLimit::UNLIMITED,
         ));
         let udp_proxy = Arc::new(UdpProxyConnHandler::new(
             registration_crypto.clone(),
             payload_crypto,
             self.runtime.udp,
-            self.config.allow_loopback,
+            allow_loopback,
             SpeedLimit::UNLIMITED,
         ));
         Ok(ReverseTunnelInitiatorHandler {
             name: self.config.name,
-            responder_addr: self.config.responder_addr,
-            transport,
+            responder_addr,
+            transport: Arc::from(self.config.protocol),
             registration_crypto,
-            zero_nonce_prefix,
-            bulk_port,
             stream_proxy,
             udp_proxy,
             stream_runtime: self.runtime.stream,
@@ -473,14 +334,11 @@ impl loading::Build for ReverseTunnelInitiatorBuilder {
     }
 }
 
-pub(crate) fn initiator_transport(addr: &RouteAddr) -> Result<ReverseTunnelTransport, BuildError> {
-    match addr.protocol() {
-        "tcp" => Ok(ReverseTunnelTransport::Tcp),
-        "rtpmux" => Ok(ReverseTunnelTransport::Rtp),
-        protocol => Err(BuildError::UnsupportedPhysicalTransport(protocol.into())),
+impl loading::ReloadIdentity for ReverseTunnelInitiatorBuilder {
+    fn reload_identity(&self) -> Arc<str> {
+        self.key.clone()
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,11 +384,5 @@ mod tests {
         assert_eq!(seen[1], INITIAL_RECONNECT_DELAY * 2);
         assert_eq!(seen[2], INITIAL_RECONNECT_DELAY * 4);
         assert_eq!(*seen.last().unwrap(), MAX_RECONNECT_DELAY);
-    }
-}
-
-impl loading::ReloadIdentity for ReverseTunnelInitiatorBuilder {
-    fn reload_identity(&self) -> Arc<str> {
-        self.key.clone()
     }
 }

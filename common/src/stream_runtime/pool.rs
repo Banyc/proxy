@@ -426,7 +426,7 @@ mod tests {
             [
                 conn_config("127.0.0.1:1", "tcp"),
                 conn_config("127.0.0.1:2", "tcp"),
-                conn_config("127.0.0.1:1", "udp"),
+                conn_config("127.0.0.1:1", "test-udp"),
             ]
             .into_iter(),
             empty_table(),
@@ -436,7 +436,7 @@ mod tests {
         assert_eq!(entries[0].key, stream_addr("127.0.0.1:1", "tcp"));
         assert_eq!(entries[1].key, stream_addr("127.0.0.1:2", "tcp"));
         assert_ne!(entries[0].key, entries[2].key);
-        assert_eq!(entries[2].key, stream_addr("127.0.0.1:1", "udp"));
+        assert_eq!(entries[2].key, stream_addr("127.0.0.1:1", "test-udp"));
     }
 
     #[test]
@@ -577,7 +577,7 @@ mod tests {
     async fn connections_are_pulled_back_by_key() {
         let a_tcp = stream_addr("127.0.0.1:1", "tcp");
         let b_tcp = stream_addr("127.0.0.1:2", "tcp");
-        let a_udp = stream_addr("127.0.0.1:1", "udp");
+        let a_udp = stream_addr("127.0.0.1:1", "test-udp");
         let pool = ConnPool::new([entry(&a_tcp), entry(&b_tcp), entry(&a_udp)].into_iter());
 
         let conn = pull_until_ready(&pool, &a_tcp).await;

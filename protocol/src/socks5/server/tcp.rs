@@ -2,17 +2,13 @@ use std::{collections::HashMap, fmt, io, net::SocketAddr, sync::Arc};
 
 use super::auth::Users;
 use crate::route::{Registries, RouteAction, RouteSelector, RouteTable, RouteTableBuilder};
-use crate::stream_proto::{
-    addr::ConcreteStreamType,
-    streams::tcp::listener::{TCP_STREAM_TYPE, TcpServer},
-};
+use crate::transport::tcp::{TCP_PROTOCOL, TcpServer, route_addr as tcp_route};
 use async_speed_limit::Limiter;
 use common::{
     addr::{InternetAddr, InternetAddrStr},
     config::SharableConfig,
     loading::{self, HandleConn},
     proxy_runtime::{
-        addr::RouteAddr,
         client::{self, stream::StreamEstablishError},
         conn::stream::ConnAndAddr,
         context::StreamRuntime,
@@ -196,8 +192,7 @@ impl Socks5ServerTcpAccessConnHandler {
             } => {
                 let cmd = "CONNECT".to_string();
                 let dst = upstream_addr.clone();
-                let upstream_addr =
-                    RouteAddr::from_parts(ConcreteStreamType::Tcp.to_string(), upstream_addr);
+                let upstream_addr = tcp_route(upstream_addr);
                 let conn_context = ConnContext {
                     start: (std::time::Instant::now(), std::time::SystemTime::now()),
                     upstream_remote: upstream_addr.clone(),
@@ -250,10 +245,7 @@ impl Socks5ServerTcpAccessConnHandler {
             downstream_remote: downstream.peer_addr().ok(),
             downstream_local: Arc::clone(&self.listen_addr),
             session_table: self.stream_context.session_table.clone(),
-            destination: Some(RouteAddr::from_parts(
-                ConcreteStreamType::Tcp.to_string(),
-                destination,
-            )),
+            destination: Some(tcp_route(destination)),
         };
         let retention = self.stream_context.retention.clone();
         let io_copy = CopyBidirectional {
@@ -381,7 +373,7 @@ impl Socks5ServerTcpAccessConnHandler {
                     .stream_context
                     .connector_table
                     .timed_connect_any(
-                        TCP_STREAM_TYPE,
+                        TCP_PROTOCOL,
                         sock_addrs,
                         common::proxy_runtime::connect::stream::StreamObfuscation::default(),
                         UDP_FLOW_TIMEOUT,
@@ -468,12 +460,8 @@ impl Socks5ServerTcpAccessConnHandler {
                 non_empty_conn_selector.choose_chain().chain.clone()
             }
         };
-        let res = client::stream::establish(
-            &chain,
-            RouteAddr::from_parts(ConcreteStreamType::Tcp.to_string(), destination),
-            &self.stream_context,
-        )
-        .await?;
+        let res =
+            client::stream::establish(&chain, tcp_route(destination), &self.stream_context).await?;
         Ok((res, None))
     }
 }

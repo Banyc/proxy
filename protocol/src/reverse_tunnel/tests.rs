@@ -1,9 +1,16 @@
 #![allow(clippy::disallowed_methods)]
 use super::ReverseTunnelTransport;
-use super::initiator::initiator_transport;
 use super::*;
 use crate::route::RouteChain;
 use crate::stream_proto::streams::rtp_mux::RtpMuxPorts;
+use crate::stream_proto::streams::rtp_mux::reverse_tunnel::{
+    RtpMuxReverseTunnelInitiatorTransport, RtpMuxReverseTunnelResponderServer,
+    RtpMuxReverseTunnelResponderTransport,
+};
+use crate::transport::tcp::{
+    TcpReverseTunnelInitiatorTransport, TcpReverseTunnelResponderServer,
+    TcpReverseTunnelResponderTransport,
+};
 use ae::anti_replay::{ReplayValidator, TimeValidator};
 use bytes::BytesMut;
 use common::{
@@ -126,14 +133,17 @@ fn config_has_no_destination_field() {
         )
         .unwrap();
     assert_eq!(config.initiator[0].name.as_ref(), "private-a");
-    assert_eq!(config.responder[0].listen_addr.protocol(), "rtpmux");
+    assert_eq!(
+        config.responder[0].protocol.listen_addr().protocol(),
+        "rtpmux"
+    );
 }
 
 #[test]
 fn unsupported_physical_transports_are_rejected() {
     let addr: RouteAddr = "rtp://127.0.0.1:7000".parse().unwrap();
     assert!(matches!(
-        initiator_transport(&addr),
+        super::loading::transport_spec_for_address(&addr),
         Err(BuildError::UnsupportedPhysicalTransport(_))
     ));
 }
@@ -222,25 +232,26 @@ fn initiator_config(
     header_key: ConfigBuilder,
     payload_key: Option<ConfigBuilder>,
 ) -> ReverseTunnelInitiatorConfig {
-    let protocol = match responder_addr.protocol() {
+    let protocol: Box<dyn ReverseTunnelInitiatorTransport> = match responder_addr.protocol() {
         "rtpmux" => {
             let interactive = responder_addr.address().port();
             let ports = RtpMuxPorts::new(interactive, interactive + 1).unwrap();
-            ReverseTunnelInitiatorProtocol::RtpMux {
+            Box::new(RtpMuxReverseTunnelInitiatorTransport::new(
+                responder_addr,
                 header_key,
                 payload_key,
-                zero_nonce_prefix: false,
+                false,
                 ports,
-            }
+            ))
         }
-        _ => ReverseTunnelInitiatorProtocol::Tcp {
+        _ => Box::new(TcpReverseTunnelInitiatorTransport::new(
+            responder_addr,
             header_key,
             payload_key,
-        },
+        )),
     };
     ReverseTunnelInitiatorConfig {
         name: name.into(),
-        responder_addr,
         allow_loopback: true,
         protocol,
     }
@@ -344,13 +355,29 @@ fn initiator_handler(
     runtime: Runtime,
 ) -> ReverseTunnelInitiatorHandler {
     let virtual_addr: Arc<str> = Arc::from(format!("{}://{name}", transport.protocol()));
+    let protocol: Arc<dyn ReverseTunnelInitiatorTransport> = match transport {
+        ReverseTunnelTransport::Tcp => Arc::new(TcpReverseTunnelInitiatorTransport::new(
+            responder_addr.clone(),
+            ConfigBuilder("aGVsbG8".into()),
+            None,
+        )),
+        ReverseTunnelTransport::Rtp => {
+            let interactive = responder_addr.address().port();
+            let ports = RtpMuxPorts::new(interactive, interactive + 1).unwrap();
+            Arc::new(RtpMuxReverseTunnelInitiatorTransport::new(
+                responder_addr.clone(),
+                ConfigBuilder("aGVsbG8".into()),
+                None,
+                false,
+                ports,
+            ))
+        }
+    };
     ReverseTunnelInitiatorHandler {
         name: name.into(),
         responder_addr,
-        transport,
+        transport: protocol,
         registration_crypto: crypto.clone(),
-        zero_nonce_prefix: false,
-        bulk_port: None,
         stream_proxy: Arc::new(StreamProxyConnHandler::new(
             crypto.clone(),
             None,
@@ -420,10 +447,7 @@ async fn verify_reverse_proxy_hop_with_payload(transport: ReverseTunnelTransport
         ReverseTunnelTransport::Tcp => {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let server = TcpReverseTunnelResponder {
-                listener,
-                handler: responder_handler,
-            };
+            let server = TcpReverseTunnelResponderServer::new(listener, responder_handler);
             scope.spawn_required("tcp responder server", async move {
                 let (_tx, rx) = loading::replace_conn_handler_channel();
                 server.serve(rx).await.unwrap();
@@ -433,11 +457,8 @@ async fn verify_reverse_proxy_hop_with_payload(transport: ReverseTunnelTransport
         ReverseTunnelTransport::Rtp => {
             let server = bind_rtp_responder(*header_crypto.key()).await;
             let addr = server.listener().local_addr();
-            let server = RtpReverseTunnelResponder {
-                server,
-                handler: responder_handler,
-                session_spawner,
-            };
+            let server =
+                RtpMuxReverseTunnelResponderServer::new(server, responder_handler, session_spawner);
             scope.spawn_required("rtp responder server", async move {
                 let (_tx, rx) = loading::replace_conn_handler_channel();
                 server.serve(rx).await.unwrap();
@@ -524,10 +545,7 @@ async fn verify_reverse_udp_proxy_hop(
         ReverseTunnelTransport::Tcp => {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let server = TcpReverseTunnelResponder {
-                listener,
-                handler: responder_handler,
-            };
+            let server = TcpReverseTunnelResponderServer::new(listener, responder_handler);
             scope.spawn_required("tcp responder server", async move {
                 let (_tx, rx) = loading::replace_conn_handler_channel();
                 server.serve(rx).await.unwrap();
@@ -537,11 +555,8 @@ async fn verify_reverse_udp_proxy_hop(
         ReverseTunnelTransport::Rtp => {
             let server = bind_rtp_responder(*header_crypto.key()).await;
             let addr = server.listener().local_addr();
-            let server = RtpReverseTunnelResponder {
-                server,
-                handler: responder_handler,
-                session_spawner,
-            };
+            let server =
+                RtpMuxReverseTunnelResponderServer::new(server, responder_handler, session_spawner);
             scope.spawn_required("rtp responder server", async move {
                 let (_tx, rx) = loading::replace_conn_handler_channel();
                 server.serve(rx).await.unwrap();
@@ -600,7 +615,7 @@ async fn verify_reverse_udp_proxy_hop(
         chain.push(
             crate::udp_proto::hop_config(
                 None,
-                RouteAddr::from_parts("udp", server_addr.into()),
+                crate::udp_proto::route_addr(server_addr.into()),
                 first_header_crypto,
                 Some(first_payload_crypto),
             )
@@ -616,7 +631,11 @@ async fn verify_reverse_udp_proxy_hop(
         .run(async {
             let client = tokio::time::timeout(
                 Duration::from_secs(10),
-                UdpProxyClient::establish(chain, origin_addr.into(), &runtime.udp),
+                UdpProxyClient::establish(
+                    chain,
+                    crate::udp_proto::route_addr(origin_addr.into()),
+                    &runtime.udp,
+                ),
             )
             .await
             .expect("UDP reverse tunnel did not register")
@@ -667,11 +686,8 @@ async fn rtp_reverse_tunnel_probe_closes_the_flow_promptly() {
     };
     let server = bind_rtp_responder(*crypto.key()).await;
     let addr = server.listener().local_addr();
-    let server = RtpReverseTunnelResponder {
-        server,
-        handler: responder_handler,
-        session_spawner,
-    };
+    let server =
+        RtpMuxReverseTunnelResponderServer::new(server, responder_handler, session_spawner);
     scope.spawn_required("rtp responder server", async move {
         let (_tx, rx) = loading::replace_conn_handler_channel();
         server.serve(rx).await.unwrap();
@@ -747,10 +763,7 @@ async fn verify_reverse_proxy_hop(transport: ReverseTunnelTransport) {
         ReverseTunnelTransport::Tcp => {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let server = TcpReverseTunnelResponder {
-                listener,
-                handler: responder_handler,
-            };
+            let server = TcpReverseTunnelResponderServer::new(listener, responder_handler);
             scope.spawn_required("tcp responder server", async move {
                 let (_tx, rx) = loading::replace_conn_handler_channel();
                 server.serve(rx).await.unwrap();
@@ -760,11 +773,8 @@ async fn verify_reverse_proxy_hop(transport: ReverseTunnelTransport) {
         ReverseTunnelTransport::Rtp => {
             let server = bind_rtp_responder(*crypto.key()).await;
             let addr = server.listener().local_addr();
-            let server = RtpReverseTunnelResponder {
-                server,
-                handler: responder_handler,
-                session_spawner,
-            };
+            let server =
+                RtpMuxReverseTunnelResponderServer::new(server, responder_handler, session_spawner);
             scope.spawn_required("rtp responder server", async move {
                 let (_tx, rx) = loading::replace_conn_handler_channel();
                 server.serve(rx).await.unwrap();
@@ -961,7 +971,7 @@ async fn responder_rejects_an_unsupported_version_and_an_invalid_name() {
         stream_runtime: runtime.stream.clone(),
         udp_runtime: runtime.udp.clone(),
     };
-    let server = TcpReverseTunnelResponder { listener, handler };
+    let server = TcpReverseTunnelResponderServer::new(listener, handler);
     scope.spawn_required("tcp responder server", async move {
         let (_tx, rx) = loading::replace_conn_handler_channel();
         server.serve(rx).await.unwrap();
@@ -1052,22 +1062,22 @@ async fn prepare_reports_duplicate_keys_and_binds_both_responder_transports() {
             );
 
             let tcp_responder = |addr: &str| ReverseTunnelResponderConfig {
-                listen_addr: addr.parse().unwrap(),
-                protocol: ReverseTunnelResponderProtocol::Tcp {
-                    header_key: header_key(),
-                },
+                protocol: Box::new(TcpReverseTunnelResponderTransport::new(
+                    addr.parse().unwrap(),
+                    header_key(),
+                )),
             };
             let rtp_responder = |ports: RtpMuxPorts| {
                 let listen_addr = format!("rtpmux://127.0.0.1:{}", ports.interactive_port())
                     .parse()
                     .unwrap();
                 ReverseTunnelResponderConfig {
-                    listen_addr,
-                    protocol: ReverseTunnelResponderProtocol::RtpMux {
-                        header_key: header_key(),
-                        zero_nonce_prefix: false,
+                    protocol: Box::new(RtpMuxReverseTunnelResponderTransport::new(
+                        listen_addr,
+                        header_key(),
+                        false,
                         ports,
-                    },
+                    )),
                 }
             };
             let dup_responders = ReverseTunnelConfig {
@@ -1304,7 +1314,9 @@ async fn loader_commit_spawns_then_replaces_servers_and_shuts_down() {
     let mut scope = TestScope::new();
     let (runtime, _session_spawner) = test_runtime(&mut scope).await;
     capture_revtun_logs();
-    let config = ReverseTunnelConfig {
+    let (interactive, bulk) = free_udp_port_pair();
+    let ports = RtpMuxPorts::new(interactive, bulk).unwrap();
+    let make_config = || ReverseTunnelConfig {
         initiator: vec![initiator_config(
             "private-a",
             "tcp://127.0.0.1:1".parse().unwrap(),
@@ -1313,29 +1325,25 @@ async fn loader_commit_spawns_then_replaces_servers_and_shuts_down() {
         )],
         responder: vec![
             ReverseTunnelResponderConfig {
-                listen_addr: "tcp://127.0.0.1:0".parse().unwrap(),
-                protocol: ReverseTunnelResponderProtocol::Tcp {
-                    header_key: ConfigBuilder("aGVsbG8".into()),
-                },
+                protocol: Box::new(TcpReverseTunnelResponderTransport::new(
+                    "tcp://127.0.0.1:0".parse().unwrap(),
+                    ConfigBuilder("aGVsbG8".into()),
+                )),
             },
-            {
-                let (interactive, bulk) = free_udp_port_pair();
-                let ports = RtpMuxPorts::new(interactive, bulk).unwrap();
-                ReverseTunnelResponderConfig {
-                    listen_addr: format!("rtpmux://127.0.0.1:{interactive}").parse().unwrap(),
-                    protocol: ReverseTunnelResponderProtocol::RtpMux {
-                        header_key: ConfigBuilder("aGVsbG8".into()),
-                        zero_nonce_prefix: false,
-                        ports,
-                    },
-                }
+            ReverseTunnelResponderConfig {
+                protocol: Box::new(RtpMuxReverseTunnelResponderTransport::new(
+                    format!("rtpmux://127.0.0.1:{interactive}").parse().unwrap(),
+                    ConfigBuilder("aGVsbG8".into()),
+                    false,
+                    ports,
+                )),
             },
         ],
     };
     let mut loader = ReverseTunnelLoader::default();
     let mut tasks = tokio::task::JoinSet::new();
     // First commit spawns one task per configured tunnel.
-    let prepared = prepare(config.clone(), &loader.snapshot(), runtime.clone())
+    let prepared = prepare(make_config(), &loader.snapshot(), runtime.clone())
         .await
         .unwrap();
     loader.commit(&mut tasks, prepared).unwrap();
@@ -1350,7 +1358,9 @@ async fn loader_commit_spawns_then_replaces_servers_and_shuts_down() {
     }
     // Second prepare+commit produces replacements (no new spawns): every
     // live listener swaps its handler through its own replacement select.
-    let prepared2 = prepare(config, &loader.snapshot(), runtime).await.unwrap();
+    let prepared2 = prepare(make_config(), &loader.snapshot(), runtime)
+        .await
+        .unwrap();
     loader.commit(&mut tasks, prepared2).unwrap();
     assert_eq!(tasks.len(), 3, "replacements must not spawn new tasks");
     for _ in 0..20 {
@@ -1392,14 +1402,14 @@ async fn a_responder_bind_failure_is_reported_by_prepare() {
     let config = ReverseTunnelConfig {
         initiator: vec![],
         responder: vec![ReverseTunnelResponderConfig {
-            listen_addr: format!("rtpmux://127.0.0.1:{occupied_port}")
-                .parse()
-                .unwrap(),
-            protocol: ReverseTunnelResponderProtocol::RtpMux {
-                header_key: ConfigBuilder("aGVsbG8".into()),
-                zero_nonce_prefix: false,
+            protocol: Box::new(RtpMuxReverseTunnelResponderTransport::new(
+                format!("rtpmux://127.0.0.1:{occupied_port}")
+                    .parse()
+                    .unwrap(),
+                ConfigBuilder("aGVsbG8".into()),
+                false,
                 ports,
-            },
+            )),
         }],
     };
     let loader = ReverseTunnelLoader::default();

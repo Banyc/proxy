@@ -128,7 +128,7 @@ impl Socks5ServerUdpAccessConnHandler {
             .ok_or(AccessProxyError::InvalidFlowKey)?;
         let upstream = UdpProxyClient::establish(
             chain,
-            flow.upstream.as_ref().unwrap().0.address().clone(),
+            flow.upstream.as_ref().unwrap().0.clone(),
             &self.udp_runtime,
         )
         .await?;
@@ -197,12 +197,9 @@ impl UdpServerHandleConn for Socks5ServerUdpAccessConnHandler {
 
         Some(UdpPacketRoute::Routed {
             flow_id: None,
-            upstream: Some(UpstreamAddr(
-                common::proxy_runtime::addr::RouteAddr::from_parts(
-                    "udp",
-                    request_header.destination,
-                ),
-            )),
+            upstream: Some(UpstreamAddr(crate::udp_proto::route_addr(
+                request_header.destination,
+            ))),
         })
     }
 

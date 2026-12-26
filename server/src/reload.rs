@@ -183,7 +183,7 @@ impl PreparedReload {
 impl Drop for PreparedReload {
     fn drop(&mut self) {
         // A prepared reload that was never committed (an abandoned prepare or
-        // a failed commit) cancels its listener-generation token; a taken one
+        // a failed commit) cancels its config-generation token; a taken one
         // is the commit path's responsibility.
         if let Some(parts) = &self.parts {
             parts.cancellation.cancel();

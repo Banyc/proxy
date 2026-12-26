@@ -1,3 +1,6 @@
+pub use crate::transport::tcp::{TCP_BLOCK_NAME, TCP_PROTOCOL};
+pub use proxy_server::STREAM_SPEC;
+
 pub mod access_server;
 pub mod listener;
 pub mod proxy_server;
@@ -5,10 +8,10 @@ pub mod proxy_server;
 pub struct TcpHopSpec;
 impl crate::route::HopProtocolSpec for TcpHopSpec {
     fn scheme(&self) -> &'static str {
-        "tcp"
+        TCP_PROTOCOL
     }
     fn block_name(&self) -> &'static str {
-        "tcp"
+        TCP_BLOCK_NAME
     }
     fn parse(
         &self,

@@ -4,7 +4,9 @@
 
 use std::{io, sync::Arc};
 
-use common::header::codec::{AsHeader, CodecError};
+use common::header::codec::{
+    AsHeader, CodecError, timed_read_header_async, timed_write_header_async,
+};
 use mux::MuxError;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -25,7 +27,7 @@ pub(crate) struct RegisterResponse {
 impl AsHeader for RegisterResponse {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Error)]
-pub(crate) enum RegisterError {
+pub enum RegisterError {
     #[error("unsupported reverse tunnel protocol version")]
     UnsupportedVersion,
     #[error("invalid reverse tunnel name")]
@@ -33,7 +35,7 @@ pub(crate) enum RegisterError {
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum ReverseTunnelSessionError {
+pub enum ReverseTunnelSessionError {
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
     #[error("registration codec error: {0}")]
@@ -44,6 +46,34 @@ pub(crate) enum ReverseTunnelSessionError {
     Mux(String),
     #[error("reverse tunnel session closed")]
     Closed,
+}
+
+pub(crate) async fn send_registration<Stream>(
+    stream: &mut Stream,
+    name: &Arc<str>,
+    crypto: &tokio_chacha20::config::Config,
+    replay_validator: &ae::anti_replay::ReplayValidator,
+) -> Result<(), ReverseTunnelSessionError>
+where
+    Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    timed_write_header_async(
+        stream,
+        &RegisterRequest {
+            version: REGISTER_VERSION,
+            name: Arc::clone(name),
+        },
+        *crypto.key(),
+        common::STREAM_IO_TIMEOUT,
+    )
+    .await?;
+    let validator = ae::anti_replay::ValidatorRef::Replay(replay_validator);
+    let response: RegisterResponse =
+        timed_read_header_async(stream, *crypto.key(), &validator, common::STREAM_IO_TIMEOUT)
+            .await?;
+    response
+        .result
+        .map_err(ReverseTunnelSessionError::Registration)
 }
 
 pub(crate) fn mux_result(result: Option<Result<MuxError, tokio::task::JoinError>>) -> MuxError {

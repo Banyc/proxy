@@ -1,13 +1,10 @@
-use std::{io, net::SocketAddr, pin::Pin, sync::Arc};
+use std::{io, net::SocketAddr, sync::Arc};
 
 use async_trait::async_trait;
 use metrics::counter;
 use serde::Deserialize;
 use thiserror::Error;
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    net::{TcpListener, TcpSocket, TcpStream, ToSocketAddrs},
-};
+use tokio::net::{TcpListener, TcpSocket, ToSocketAddrs};
 
 use common::{
     connect::ConnectorBindReader,
@@ -23,10 +20,10 @@ use common::{
         context::StreamRuntime,
     },
     session::SessionSpawner,
-    stream_runtime::{HasIoAddr, IoConnection, OwnedIoStream},
+    stream_runtime::IoConnection,
 };
 
-use super::listener::TcpServer;
+use crate::transport::tcp::{AddressedTcpStream, TCP_PROTOCOL, TcpServer};
 
 #[derive(Debug, Clone)]
 pub struct TcpConnector {
@@ -53,51 +50,6 @@ impl StreamConnect for TcpConnector {
         let stream = socket.connect(addr).await?;
         counter!("stream.tcp.connects").increment(1);
         Ok(Box::new(AddressedTcpStream(stream)))
-    }
-}
-
-#[derive(Debug)]
-pub struct AddressedTcpStream(pub TcpStream);
-impl AsyncWrite for AddressedTcpStream {
-    fn poll_write(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &[u8],
-    ) -> std::task::Poll<Result<usize, io::Error>> {
-        std::pin::Pin::new(&mut self.0).poll_write(cx, buf)
-    }
-
-    fn poll_flush(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), io::Error>> {
-        std::pin::Pin::new(&mut self.0).poll_flush(cx)
-    }
-
-    fn poll_shutdown(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), io::Error>> {
-        std::pin::Pin::new(&mut self.0).poll_shutdown(cx)
-    }
-}
-impl AsyncRead for AddressedTcpStream {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        std::pin::Pin::new(&mut self.0).poll_read(cx, buf)
-    }
-}
-impl IoConnection for AddressedTcpStream {}
-impl OwnedIoStream for AddressedTcpStream {}
-impl HasIoAddr for AddressedTcpStream {
-    fn peer_addr(&self) -> io::Result<SocketAddr> {
-        self.0.peer_addr()
-    }
-    fn local_addr(&self) -> io::Result<SocketAddr> {
-        self.0.local_addr()
     }
 }
 
@@ -184,7 +136,7 @@ mod tests {
     use crate::stream_proto::connect::build_concrete_stream_connector_table;
 
     use super::*;
-    use crate::stream_proto::streams::tcp::listener::TCP_STREAM_TYPE;
+    use crate::transport::tcp::TCP_PROTOCOL as TCP_STREAM_TYPE;
     use ae::anti_replay::ReplayValidator;
     use common::{
         addr::DualStackBind,
@@ -349,3 +301,21 @@ impl loading::ReloadIdentity for TcpProxyServerBuilder {
         self.listen_addr.clone()
     }
 }
+
+pub fn build_connector(
+    config: ConnectorBindReader,
+    _reset: common::connect::ConnectorResetSignal,
+    _cc_link: Option<rtp::cc::CcSignalHub>,
+    _drivers: &mut tokio::task::JoinSet<common::error::AnyResult>,
+) -> (
+    Arc<dyn StreamConnect>,
+    Option<Arc<dyn common::proxy_runtime::connect::udp::UdpMuxDialer>>,
+) {
+    (Arc::new(TcpConnector::new(config)), None)
+}
+
+pub const STREAM_SPEC: crate::stream_proto::protos::StreamProtocolSpec =
+    crate::stream_proto::protos::StreamProtocolSpec {
+        name: TCP_PROTOCOL,
+        build: build_connector,
+    };

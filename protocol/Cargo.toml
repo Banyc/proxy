@@ -13,6 +13,7 @@ common = { workspace = true }
 constant_time_eq = { workspace = true }
 metrics = { workspace = true }
 mptcp = { workspace = true }
+primitive = { workspace = true }
 mux = { workspace = true }
 rtp = { workspace = true }
 rtp_mux = { workspace = true }

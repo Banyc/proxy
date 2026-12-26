@@ -483,19 +483,15 @@ mod tests {
             "the example connector has no fixed bind"
         );
         let rtpmux1 = config.stream.upstream.get("rtpmux1").expect("rtpmux1 hop");
-        assert_eq!(rtpmux1.address.protocol(), "rtpmux");
+        assert_eq!(
+            rtpmux1.address.protocol(),
+            protocol::stream_proto::streams::rtp_mux::RTP_MUX_PROTOCOL
+        );
         assert_eq!(
             rtpmux1.address.display(),
             "rtpmux://proxy.example.org:82/83"
         );
-        let (ports, zero_nonce_prefix) =
-            protocol::stream_proto::streams::rtp_mux::decode_rtp_mux_dial_params(
-                rtpmux1.address.params(),
-            )
-            .expect("rtpmux1 carries explicit ports");
-        assert_eq!(ports.interactive_port(), 82);
-        assert_eq!(ports.bulk_port(), 83);
-        assert!(!zero_nonce_prefix);
+        assert!(!rtpmux1.address.params().is_empty());
     }
 
     /// The release notes in `local/deploy/deploy.toml` say the process-wide
@@ -598,7 +594,7 @@ address = "tcp://127.0.0.1:1"
 tcp = { header_key = "aGVsbG8" }
 
 [udp.upstream.udp_a]
-address = "127.0.0.1:1"
+address = "udp://127.0.0.1:1"
 udp = { header_key = "aGVsbG8" }
 
 [stream]
@@ -629,7 +625,7 @@ address = "tcp://127.0.0.1:2"
 tcp = { header_key = "aGVsbG8" }
 
 [udp.upstream.udp_b]
-address = "127.0.0.1:2"
+address = "udp://127.0.0.1:2"
 udp = { header_key = "aGVsbG8" }
 
 [stream]

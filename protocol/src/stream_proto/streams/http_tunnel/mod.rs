@@ -6,10 +6,8 @@ use std::{
 };
 
 use crate::route::{Registries, RouteTable, RouteTableBuilder};
-use crate::stream_proto::streams::{
-    http_tunnel::{proxy::dispatch_proxy, tunnel::dispatch_tunnel},
-    tcp::listener::TcpServer,
-};
+use crate::stream_proto::streams::http_tunnel::{proxy::dispatch_proxy, tunnel::dispatch_tunnel};
+use crate::transport::tcp::TcpServer;
 use async_speed_limit::Limiter;
 use bytes::Bytes;
 use common::{
@@ -350,6 +348,11 @@ fn respond_with_rejection() -> Response<BoxBody<Bytes, hyper::Error>> {
         .unwrap()
 }
 
+impl loading::ReloadIdentity for HttpAccessServerBuilder {
+    fn reload_identity(&self) -> Arc<str> {
+        self.listen_addr.clone()
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,11 +413,5 @@ mod tests {
         let up = tunnel_err.upstream_addr().unwrap();
         assert_eq!(up.protocol(), "rtp-mux");
         assert_eq!(up.address().to_string(), "10.0.0.1:9090");
-    }
-}
-
-impl loading::ReloadIdentity for HttpAccessServerBuilder {
-    fn reload_identity(&self) -> Arc<str> {
-        self.listen_addr.clone()
     }
 }

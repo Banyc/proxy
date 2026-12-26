@@ -32,7 +32,7 @@ mod tests {
         let time_validator = TimeValidator::new(VALIDATOR_UDP_WINDOW);
         let original_header: UdpRequestHeader = RouteRequest {
             upstream: Some(RouteAddr::from_parts(
-                "udp",
+                "test-udp",
                 "1.1.1.1:8080".parse::<SocketAddr>().unwrap().into(),
             )),
         };

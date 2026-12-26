@@ -24,8 +24,12 @@ use crate::{
             TcpAccessServerConfig,
         },
     },
-    udp_proto::access_server::{
-        UdpAccessBuildError, UdpAccessConnHandler, UdpAccessServerBuilder, UdpAccessServerConfig,
+    udp_proto::{
+        UdpTracer,
+        access_server::{
+            UdpAccessBuildError, UdpAccessConnHandler, UdpAccessServerBuilder,
+            UdpAccessServerConfig,
+        },
     },
 };
 use common::{
@@ -33,10 +37,7 @@ use common::{
     error::{AnyError, AnyResult},
     loading,
     matcher::Matcher,
-    proxy_runtime::{
-        client::{stream::StreamTracer, udp::UdpTracer},
-        context::Runtime,
-    },
+    proxy_runtime::{client::stream::StreamTracer, context::Runtime},
     route::{ProbeFutures, ProbeRtt},
 };
 use serde::{Deserialize, Serialize};

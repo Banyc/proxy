@@ -21,7 +21,7 @@
 pool = ["tcp1", "mptcp1"]
 
 [udp.upstream]
-"udp1" = { address = "proxy.example.org:80", udp = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
+"udp1" = { address = "udp://proxy.example.org:80", udp = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
 # The same tunnels carry UDP flows; each UDP access flow shares one framed mux substream.
 "private-a" = { address = "revtuntcp://private-a", revtun_tcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
 "private-b" = { address = "revtunrtp://private-b", revtun_rtp = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }

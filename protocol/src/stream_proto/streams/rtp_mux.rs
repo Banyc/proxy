@@ -1,5 +1,8 @@
 use common::addr::InternetAddr;
 use common::proxy_runtime::addr::{RouteAddr, RouteAddrKind, RouteAddrParams};
+pub const RTP_MUX_PROTOCOL: &str = "rtpmux";
+pub const RTP_MUX_BLOCK_NAME: &str = "rtp_mux";
+
 use common::{
     loading,
     proxy_runtime::{
@@ -20,12 +23,11 @@ use std::{
 };
 use thiserror::Error;
 mod connector;
+pub mod reverse_tunnel;
 mod server;
 pub use super::mux::{ConnectorDriverError, MuxConnectorDriver};
-use crate::stream_proto::streams::mux::{
-    MuxProxyHandler, MuxProxyUdpBuildError, build_udp_proxy_handler,
-};
-pub use connector::RtpMuxConnector;
+use crate::stream_proto::streams::mux::MuxProxyHandler;
+pub use connector::{RtpMuxConnector, STREAM_SPEC};
 pub use server::{RtpMuxServer, ServeError};
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -146,14 +148,17 @@ impl loading::Build for RtpMuxProxyServerBuilder {
             .clone()
             .build()
             .map_err(RtpMuxProxyServerBuildError::Hook)?;
-        let udp = build_udp_proxy_handler(
+        let udp = crate::udp_proto::build_mux_udp_handler(
             self.inner.header_key,
             self.inner.payload_key,
             self.udp_context,
             self.inner.allow_loopback,
         )
         .map_err(RtpMuxProxyServerBuildError::Udp)?;
-        Ok(MuxProxyHandler { stream, udp })
+        Ok(MuxProxyHandler {
+            stream,
+            udp: Some(udp),
+        })
     }
 }
 #[derive(Debug, Error)]
@@ -161,7 +166,7 @@ pub enum RtpMuxProxyServerBuildError {
     #[error("{0}")]
     Hook(#[from] StreamProxyServerBuildError),
     #[error("{0}")]
-    Udp(#[from] MuxProxyUdpBuildError),
+    Udp(#[from] crate::udp_proto::MuxUdpBuildError),
     #[error("{0}")]
     Server(#[from] ListenerBindError),
 }
@@ -377,10 +382,10 @@ pub fn parse_rtpmux_host(
     let address = InternetAddr::from_host_and_port(raw_host, ports.interactive_port())
         .map_err(|_| RtpMuxHopBuildError::InvalidHost(host.to_string()))?;
     Ok(RouteAddr::new(
-        "rtpmux",
+        RTP_MUX_PROTOCOL,
         address.clone(),
         encode_rtp_mux_dial_params(ports, zero_nonce_prefix),
-        format!("rtpmux://{address}/{}", ports.bulk_port()),
+        format!("{}://{address}/{}", RTP_MUX_PROTOCOL, ports.bulk_port()),
         RouteAddrKind::Direct,
     ))
 }
@@ -388,10 +393,10 @@ pub fn parse_rtpmux_host(
 pub struct RtpMuxHopSpec;
 impl crate::route::HopProtocolSpec for RtpMuxHopSpec {
     fn scheme(&self) -> &'static str {
-        "rtpmux"
+        RTP_MUX_PROTOCOL
     }
     fn block_name(&self) -> &'static str {
-        "rtp_mux"
+        RTP_MUX_BLOCK_NAME
     }
     fn parse(
         &self,
@@ -433,7 +438,7 @@ pub fn hop_config(
     payload_crypto: Option<tokio_chacha20::config::Config>,
     ports: RtpMuxPorts,
 ) -> Result<crate::route::HopConfig, crate::route::HopConfigBuildError> {
-    if address.protocol() != "rtpmux" {
+    if address.protocol() != RTP_MUX_PROTOCOL {
         return Err(crate::route::HopConfigBuildError::MisplacedOption {
             protocol: Arc::from(address.protocol()),
             option: "ports",
@@ -453,10 +458,15 @@ pub fn hop_config(
         payload_crypto,
     };
     let address = RouteAddr::new(
-        "rtpmux",
+        RTP_MUX_PROTOCOL,
         address.address().clone(),
         encode_rtp_mux_dial_params(ports, false),
-        format!("rtpmux://{}/{}", address.address(), ports.bulk_port()),
+        format!(
+            "{}://{}/{}",
+            RTP_MUX_PROTOCOL,
+            address.address(),
+            ports.bulk_port()
+        ),
         RouteAddrKind::Direct,
     );
     let stream_obfuscation = common::proxy_runtime::connect::stream::StreamObfuscation::new(

@@ -157,9 +157,15 @@ ALLOWLIST: list[tuple[str, str, int, str]] = [
         "(c) uptime rendering in session_stats",
     ),
     (
-        "protocol/src/reverse_tunnel/responder.rs",
+        "protocol/src/transport/tcp.rs",
         "Instant::now()",
-        2,
+        1,
+        "(c) tunnel registration timestamp",
+    ),
+    (
+        "protocol/src/stream_proto/streams/rtp_mux/reverse_tunnel.rs",
+        "Instant::now()",
+        1,
         "(c) tunnel registration timestamp",
     ),
     (

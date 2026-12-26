@@ -2,40 +2,24 @@ use std::{collections::HashMap, sync::Arc};
 
 use common::{
     connect::{ConnectorConfigReader, ConnectorResetSignal},
-    error::{AnyError, AnyResult},
+    error::AnyResult,
     proxy_runtime::connect::{
         stream::{StreamConnect, StreamConnectorTable},
-        udp::{UdpConnector, UdpMuxDialer},
+        udp::UdpConnector,
     },
 };
 
 use rtp::cc::CcSignalHub;
 
-use super::{
-    protos::STREAM_PROTOS,
-    streams::{
-        kcp::KcpConnector, mptcp::MptcpConnector, mux::MuxConnectorDriver, rtp::RtpConnector,
-        rtp_mux::RtpMuxConnector, tcp::proxy_server::TcpConnector, tcp_mux::TcpMuxConnector,
-    },
-};
+use super::protos::STREAM_PROTOS;
 
 /// Build the concrete [`StreamConnectorTable`] and spawn every connector
 /// driver into the supplied `drivers` `JoinSet`.
 ///
-/// The `drivers` set is the caller's actively-reaped set — typically the
-/// server's `server_tasks`. Spawned connector drivers observe the
-/// connector command loops and reset listeners; their completion is
-/// surfaced by reaping `drivers`, and dropping it aborts them.
-///
-/// The `config` cell is shared with the [`UdpConnector`] and every mux UDP
-/// dialer, so a reload replaces the configuration in one write and the
-/// stream and UDP connectors can never drift apart.
-///
-/// The mux connectors (`tcpmux`/`rtpmux`) double as
-/// [`UdpMuxDialer`]s: they are registered into `udp_connector` so UDP proxy
-/// chains can open datagram flows over the same mux sessions, using the
-/// same wire format as reverse tunneling.
-///
+/// Each row of [`STREAM_PROTOS`] is owned by its protocol module and supplies
+/// both the wire name and the connector builder. The `config` cell is shared
+/// with the [`UdpConnector`] and every mux UDP dialer, so a reload replaces
+/// the configuration in one write.
 pub fn build_concrete_stream_connector_table(
     config: ConnectorConfigReader,
     reset: ConnectorResetSignal,
@@ -45,93 +29,15 @@ pub fn build_concrete_stream_connector_table(
 ) -> StreamConnectorTable {
     let init: Vec<(&'static str, Arc<dyn StreamConnect>)> = STREAM_PROTOS
         .iter()
-        .map(|(_, ty, build)| {
+        .map(|spec| {
             let (connector, dialer) =
-                build(config.clone(), reset.clone(), cc_link.clone(), drivers);
+                (spec.build)(config.clone(), reset.clone(), cc_link.clone(), drivers);
             if let Some(dialer) = dialer {
-                udp_connector.register_dialer((*ty).into(), dialer);
+                udp_connector.register_dialer(Arc::from(spec.name), dialer);
             }
-            (*ty, connector)
+            (spec.name, connector)
         })
         .collect();
     let connectors = HashMap::from_iter(init.into_iter().map(|(k, v)| (k.into(), v)));
     StreamConnectorTable::new(config, connectors)
-}
-
-pub fn build_tcp_connector(
-    config: ConnectorConfigReader,
-    _reset: ConnectorResetSignal,
-    _cc_link: Option<CcSignalHub>,
-    _drivers: &mut tokio::task::JoinSet<AnyResult>,
-) -> (Arc<dyn StreamConnect>, Option<Arc<dyn UdpMuxDialer>>) {
-    (Arc::new(TcpConnector::new(config)), None)
-}
-pub fn build_tcp_mux_connector(
-    config: ConnectorConfigReader,
-    reset: ConnectorResetSignal,
-    _cc_link: Option<CcSignalHub>,
-    drivers: &mut tokio::task::JoinSet<AnyResult>,
-) -> (Arc<dyn StreamConnect>, Option<Arc<dyn UdpMuxDialer>>) {
-    let (connector, driver) = TcpMuxConnector::new(config, reset);
-    spawn_mux_connector(connector, driver, drivers)
-}
-pub fn build_kcp_connector(
-    config: ConnectorConfigReader,
-    _reset: ConnectorResetSignal,
-    _cc_link: Option<CcSignalHub>,
-    _drivers: &mut tokio::task::JoinSet<AnyResult>,
-) -> (Arc<dyn StreamConnect>, Option<Arc<dyn UdpMuxDialer>>) {
-    (Arc::new(KcpConnector::new(config)), None)
-}
-pub fn build_mptcp_connector(
-    _config: ConnectorConfigReader,
-    _reset: ConnectorResetSignal,
-    _cc_link: Option<CcSignalHub>,
-    _drivers: &mut tokio::task::JoinSet<AnyResult>,
-) -> (Arc<dyn StreamConnect>, Option<Arc<dyn UdpMuxDialer>>) {
-    (Arc::new(MptcpConnector), None)
-}
-pub fn build_rtp_connector(
-    config: ConnectorConfigReader,
-    _reset: ConnectorResetSignal,
-    _cc_link: Option<CcSignalHub>,
-    _drivers: &mut tokio::task::JoinSet<AnyResult>,
-) -> (Arc<dyn StreamConnect>, Option<Arc<dyn UdpMuxDialer>>) {
-    (Arc::new(RtpConnector::new(config, false)), None)
-}
-pub fn build_rtp_mux_connector(
-    config: ConnectorConfigReader,
-    reset: ConnectorResetSignal,
-    cc_link: Option<CcSignalHub>,
-    drivers: &mut tokio::task::JoinSet<AnyResult>,
-) -> (Arc<dyn StreamConnect>, Option<Arc<dyn UdpMuxDialer>>) {
-    let (connector, driver) = RtpMuxConnector::new(config, reset, cc_link);
-    spawn_mux_connector(connector, driver, drivers)
-}
-
-/// Wrap a mux connector (handle + driver) as the stream connector and UDP
-/// dialer pair, spawning the driver into the actively-reaped `drivers` set.
-///
-/// A connector driver exiting is fatal — the connector is inert. Surface
-/// the typed error instead of converting completion to `Ok(())`, so
-/// `server_tasks` tears the server down rather than continuing. The single
-/// connector instance is shared by both the stream and UDP paths, so both
-/// kinds of flows reuse the same mux sessions.
-fn spawn_mux_connector<C>(
-    connector: C,
-    driver: MuxConnectorDriver,
-    drivers: &mut tokio::task::JoinSet<AnyResult>,
-) -> (Arc<dyn StreamConnect>, Option<Arc<dyn UdpMuxDialer>>)
-where
-    C: StreamConnect + UdpMuxDialer + 'static,
-{
-    let connector = Arc::new(connector);
-    drivers.spawn(async move {
-        let error = driver.await;
-        Err(Box::new(error) as AnyError)
-    });
-    (
-        Arc::clone(&connector) as Arc<dyn StreamConnect>,
-        Some(connector as Arc<dyn UdpMuxDialer>),
-    )
 }

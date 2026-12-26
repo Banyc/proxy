@@ -13,6 +13,15 @@ its reason string):
 python3 tools/check-ignored.py
 ```
 
+## Scope model (pointer)
+
+The proxy's lifetime/ownership scopes (process, config generation, listener,
+connector, route graph, pool entry, probe, session, flow/request, dial/call,
+reverse-tunnel registration, reverse-tunnel initiator actor) are defined with
+code anchors and ownership rules in `README.md` ("Lifetime and ownership
+scopes"), summarized in `ARCHITECTURE.md`, and tied to the refactor evidence in
+`perf/isp-udp-cap/REPORT.md`.
+
 ## Classifications
 
 - **perf** — an *asserting* test kept opt-in because it is an end-to-end

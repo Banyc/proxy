@@ -29,11 +29,13 @@ use tokio::{
 };
 use tracing::{instrument, warn};
 
+pub const TCP_MUX_PROTOCOL: &str = "tcpmux";
+pub const TCP_MUX_BLOCK_NAME: &str = "tcp_mux";
+
 use crate::stream_proto::streams::mux::{
     AddressedMuxStream, ConnectRequestTx, ConnectorDriverError, MuxConnectorDriver, MuxFlowKind,
-    MuxProxyConnHandler, MuxProxyHandler, MuxProxyUdpBuildError, SocketAddrPair,
-    build_udp_proxy_handler, connect_request_channel, dispatch_mux_flow, run_mux_accepter,
-    run_mux_connector, server_mux_config, write_flow_kind,
+    MuxProxyConnHandler, MuxProxyHandler, SocketAddrPair, connect_request_channel,
+    dispatch_mux_flow, run_mux_accepter, run_mux_connector, server_mux_config, write_flow_kind,
 };
 
 struct MuxState {
@@ -163,7 +165,7 @@ where
                                 })
                                 .await
                             {
-                                log_rejection("tcp_mux", error);
+                                log_rejection(TCP_MUX_BLOCK_NAME, error);
                             }
                         })
                     })
@@ -187,7 +189,7 @@ where
                 })
             },
             common::lifecycle::serve_loop::ServeLoopConfig {
-                label: "tcp_mux",
+                label: TCP_MUX_BLOCK_NAME,
                 counter_name: Some("stream.tcp_mux.tcp.accepts"),
                 counts_dispatch_errors: false,
             },
@@ -350,14 +352,17 @@ impl loading::Build for TcpMuxProxyServerBuilder {
             .clone()
             .build()
             .map_err(TcpMuxProxyServerBuildError::Hook)?;
-        let udp = build_udp_proxy_handler(
+        let udp = crate::udp_proto::build_mux_udp_handler(
             self.inner.header_key,
             self.inner.payload_key,
             self.udp_context,
             self.inner.allow_loopback,
         )
         .map_err(TcpMuxProxyServerBuildError::Udp)?;
-        Ok(MuxProxyHandler { stream, udp })
+        Ok(MuxProxyHandler {
+            stream,
+            udp: Some(udp),
+        })
     }
 }
 #[derive(Debug, Error)]
@@ -365,7 +370,7 @@ pub enum TcpMuxProxyServerBuildError {
     #[error("{0}")]
     Hook(#[from] StreamProxyServerBuildError),
     #[error("{0}")]
-    Udp(#[from] MuxProxyUdpBuildError),
+    Udp(#[from] crate::udp_proto::MuxUdpBuildError),
     #[error("{0}")]
     Server(#[from] ListenerBindError),
 }
@@ -439,10 +444,10 @@ impl loading::ReloadIdentity for TcpMuxProxyServerBuilder {
 pub struct TcpMuxHopSpec;
 impl crate::route::HopProtocolSpec for TcpMuxHopSpec {
     fn scheme(&self) -> &'static str {
-        "tcpmux"
+        TCP_MUX_PROTOCOL
     }
     fn block_name(&self) -> &'static str {
-        "tcp_mux"
+        TCP_MUX_BLOCK_NAME
     }
     fn parse(
         &self,
@@ -481,3 +486,22 @@ pub fn hop_config(
         common::proxy_runtime::connect::stream::StreamObfuscation::default(),
     ))
 }
+
+pub fn build_connector(
+    config: common::connect::ConnectorBindReader,
+    reset: common::connect::ConnectorResetSignal,
+    _cc_link: Option<rtp::cc::CcSignalHub>,
+    drivers: &mut tokio::task::JoinSet<common::error::AnyResult>,
+) -> (
+    Arc<dyn common::proxy_runtime::connect::stream::StreamConnect>,
+    Option<Arc<dyn common::proxy_runtime::connect::udp::UdpMuxDialer>>,
+) {
+    let (connector, driver) = TcpMuxConnector::new(config, reset);
+    crate::stream_proto::streams::mux::spawn_mux_connector(connector, driver, drivers)
+}
+
+pub const STREAM_SPEC: crate::stream_proto::protos::StreamProtocolSpec =
+    crate::stream_proto::protos::StreamProtocolSpec {
+        name: TCP_MUX_PROTOCOL,
+        build: build_connector,
+    };

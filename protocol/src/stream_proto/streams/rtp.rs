@@ -10,6 +10,9 @@ use tokio::{
 };
 use tracing::instrument;
 
+pub const RTP_PROTOCOL: &str = "rtp";
+pub const RTP_BLOCK_NAME: &str = RTP_PROTOCOL;
+
 use common::{
     connect::ConnectorBindReader,
     error::AnyResult,
@@ -110,14 +113,14 @@ where
                         })
                         .await
                     {
-                        log_rejection("rtp", error);
+                        log_rejection(RTP_PROTOCOL, error);
                     }
                 })
             },
             &mut state,
             |_| Box::pin(std::future::pending::<()>()),
             common::lifecycle::serve_loop::ServeLoopConfig {
-                label: "rtp",
+                label: RTP_PROTOCOL,
                 counter_name: Some("stream.rtp.accepts"),
                 counts_dispatch_errors: true,
             },
@@ -365,10 +368,10 @@ pub fn decode_rtp_dial_params(params: &RouteAddrParams) -> bool {
 pub struct RtpHopSpec;
 impl crate::route::HopProtocolSpec for RtpHopSpec {
     fn scheme(&self) -> &'static str {
-        "rtp"
+        RTP_PROTOCOL
     }
     fn block_name(&self) -> &'static str {
-        "rtp"
+        RTP_BLOCK_NAME
     }
     fn parse(
         &self,
@@ -390,10 +393,10 @@ impl crate::route::HopProtocolSpec for RtpHopSpec {
             .map_err(|e| crate::route::HopConfigBuildError::InvalidAddress(e.to_string()))?;
         let parsed = crate::route::parse_plain_address(raw_address)?;
         let address = RouteAddr::new(
-            "rtp",
+            RTP_PROTOCOL,
             parsed.address().clone(),
             encode_rtp_dial_params(seed.zero_nonce_prefix),
-            format!("rtp://{}", parsed.address()),
+            format!("{}://{}", RTP_PROTOCOL, parsed.address()),
             RouteAddrKind::Direct,
         );
         let stream_obfuscation = common::proxy_runtime::connect::stream::StreamObfuscation::new(
@@ -420,10 +423,10 @@ pub fn hop_config(
         payload_crypto,
     };
     let address = RouteAddr::new(
-        "rtp",
+        RTP_PROTOCOL,
         address.address().clone(),
         encode_rtp_dial_params(zero_nonce_prefix),
-        format!("rtp://{}", address.address()),
+        format!("{}://{}", RTP_PROTOCOL, address.address()),
         RouteAddrKind::Direct,
     );
     let stream_obfuscation = common::proxy_runtime::connect::stream::StreamObfuscation::new(
@@ -464,3 +467,21 @@ mod hop_tests {
         .is_err());
     }
 }
+
+pub fn build_connector(
+    config: common::connect::ConnectorBindReader,
+    _reset: common::connect::ConnectorResetSignal,
+    _cc_link: Option<rtp::cc::CcSignalHub>,
+    _drivers: &mut tokio::task::JoinSet<common::error::AnyResult>,
+) -> (
+    Arc<dyn common::proxy_runtime::connect::stream::StreamConnect>,
+    Option<Arc<dyn common::proxy_runtime::connect::udp::UdpMuxDialer>>,
+) {
+    (Arc::new(RtpConnector::new(config, false)), None)
+}
+
+pub const STREAM_SPEC: crate::stream_proto::protos::StreamProtocolSpec =
+    crate::stream_proto::protos::StreamProtocolSpec {
+        name: RTP_PROTOCOL,
+        build: build_connector,
+    };

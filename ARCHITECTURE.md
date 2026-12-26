@@ -1,0 +1,57 @@
+# Architecture boundaries
+
+## Protocol ownership
+
+Each protocol module owns its own facts and behavior:
+
+- Protocol wire names, config block names, and route tags are single named constants in the owning module.
+- A protocol's hop schema, address parsing, dial-parameter codec, display text, and build errors live next to that protocol.
+- A protocol's listener, connector, and adapter implementations live in that protocol's module and are registered by composition rather than referenced by another protocol's behavior.
+- Shared routing, loading, relay, and pool code carries only opaque facts and generic contracts.
+
+| boundary | owner | shared contract |
+| --- | --- | --- |
+| Hop config parsing | each protocol module (`HopProtocolSpec`) | `protocol::route::{HopConfig, HopProtocolSpec}` with flattened protocol block dispatch |
+| Route identity | `common::proxy_runtime::addr` | opaque `RouteAddr`, `RouteAddrParams`, `RouteAddrKind`; protocol-owned tag/params |
+| Stream connector registration | each stream protocol module | `STREAM_PROTOS` rows carry module-owned names and connector builders |
+| Reverse-tunnel physical transport | transport adapter in the owning transport module | `reverse_tunnel::transport` traits for endpoint config, initiator session, responder server |
+| Mux UDP flow handling | `udp_proto` adapter | `mux::MuxUdpFlowHandler` trait; shared mux never names the UDP handler |
+| Plain TCP ingress / TCP destination route | `protocol::transport::tcp` | shared raw-TCP listener, stream wrapper, `TCP_PROTOCOL` constant, route constructor |
+| Stream protocol registry | `protocol::stream_proto::protos` | registration table over module-owned protocol descriptors |
+| Server config composition | `protocol::proxy_server`, `protocol::access_server` | per-listener configs own their protocol block; composition only prepares/commits loaders |
+
+## Lifetime and ownership scopes
+
+Scopes are lifetime boundaries owned by runtime resources, not protocols or
+modules. The full definitions and grounded ownership table live in
+`README.md` ("Lifetime and ownership scopes"); the summary:
+
+| scope | lifetime / owner |
+| --- | --- |
+| Process | whole proxy process: `Runtime` (`StreamRuntime`/`UdpRuntime`), connector tables/drivers, named registries, validators, session admission, retention actor, live server loaders |
+| Config generation | one config read/prepare/commit: `PreparedReload`, bound `PreparedOps`, unspawned `ProbeFutures`, generation `CancellationToken` |
+| Listener | one bound listener or loader-served initiator actor across handler reloads, keyed by `ReloadIdentity` |
+| Connector | one per-protocol connector instance/driver for process lifetime, shared by sessions; shared config cell updated per generation, mux sessions reset only on system resume |
+| Route graph | resolved route chain/selector/table state owned by config-generation handlers and retained by in-flight session clones; selector gauges and score cache live here |
+| Pool entry | one `StreamConnPool` entry keyed by full `RouteAddr`, owned by the installed pool generation until pulled into a session/flow or dropped by heartbeat failure |
+| Probe | one probe task per gauged chain, started only at commit into `server_tasks`, stopped by its config-generation cancellation token |
+| Session | one admitted stream/UDP/outer-mux/reverse-tunnel session task in the process session scope; owns accepted stream, handler clone, relay tasks and flow state |
+| Flow / request | one stream request, UDP flow, mux substream or probe round inside its session/probe task |
+| Dial / call | one connect attempt/header write/timeout future; no state survives the call |
+| Reverse-tunnel registration | session-scoped named registry entry `(virtual_protocol, name)` guarded by `ReverseTunnelRegistrationGuard`; cleanup is generation-checked |
+| Reverse-tunnel initiator actor | loader-served reconnect loop keyed by `{virtual_protocol}://{name}`; handler replacement per config generation, current session may retain old handler |
+
+Ownership rules:
+
+- A listener socket/serve loop survives config reloads; its handler is replaced
+  at generation boundaries, while admitted sessions continue independently.
+- Connector state is process-global per protocol and shared by sessions; config
+  reload changes the shared config cell and pool, system resume resets stale
+  mux sessions.
+- A prepared generation owns all bound sockets, built handlers, pool and
+  unspawned probe futures until commit; drop releases them without touching live
+  state.
+- Resolved route graphs live with handler clones (and in-flight sessions that
+  captured them); their probes stop at the next commit's cancellation token.
+- Registration guards are generation-checked so dropping an old tunnel session
+  cannot remove a newer registration for the same name.

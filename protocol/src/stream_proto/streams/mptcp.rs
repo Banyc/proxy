@@ -11,6 +11,9 @@ use tokio::{
 };
 use tracing::instrument;
 
+pub const MPTCP_PROTOCOL: &str = "mptcp";
+pub const MPTCP_BLOCK_NAME: &str = MPTCP_PROTOCOL;
+
 use common::{
     error::AnyResult,
     loading,
@@ -106,14 +109,14 @@ where
                         })
                         .await
                     {
-                        log_rejection("mptcp", error);
+                        log_rejection(MPTCP_PROTOCOL, error);
                     }
                 })
             },
             &mut state,
             |_| Box::pin(std::future::pending::<()>()),
             common::lifecycle::serve_loop::ServeLoopConfig {
-                label: "mptcp",
+                label: MPTCP_PROTOCOL,
                 counter_name: Some("stream.mptcp.accepts"),
                 counts_dispatch_errors: false,
             },
@@ -284,10 +287,10 @@ impl loading::ReloadIdentity for MptcpProxyServerBuilder {
 pub struct MptcpHopSpec;
 impl crate::route::HopProtocolSpec for MptcpHopSpec {
     fn scheme(&self) -> &'static str {
-        "mptcp"
+        MPTCP_PROTOCOL
     }
     fn block_name(&self) -> &'static str {
-        "mptcp"
+        MPTCP_BLOCK_NAME
     }
     fn parse(
         &self,
@@ -326,3 +329,21 @@ pub fn hop_config(
         common::proxy_runtime::connect::stream::StreamObfuscation::default(),
     ))
 }
+
+pub fn build_connector(
+    _config: common::connect::ConnectorBindReader,
+    _reset: common::connect::ConnectorResetSignal,
+    _cc_link: Option<rtp::cc::CcSignalHub>,
+    _drivers: &mut tokio::task::JoinSet<common::error::AnyResult>,
+) -> (
+    Arc<dyn common::proxy_runtime::connect::stream::StreamConnect>,
+    Option<Arc<dyn common::proxy_runtime::connect::udp::UdpMuxDialer>>,
+) {
+    (Arc::new(MptcpConnector), None)
+}
+
+pub const STREAM_SPEC: crate::stream_proto::protos::StreamProtocolSpec =
+    crate::stream_proto::protos::StreamProtocolSpec {
+        name: MPTCP_PROTOCOL,
+        build: build_connector,
+    };

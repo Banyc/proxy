@@ -166,10 +166,11 @@ impl<'de> Deserialize<'de> for HopConfig {
     {
         let seed = HopConfigSeed::deserialize(deserializer)?;
         let raw_address = seed.address.clone();
-        let (scheme, host_part) = raw_address
-            .split_once("://")
-            .map(|(scheme, rest)| (scheme, rest))
-            .unwrap_or(("udp", raw_address.as_str()));
+        let (scheme, host_part) = raw_address.split_once("://").ok_or_else(|| {
+            D::Error::custom(HopConfigBuildError::InvalidAddress(format!(
+                "{raw_address} (missing scheme)"
+            )))
+        })?;
         let spec = spec_for_scheme(scheme).ok_or_else(|| {
             D::Error::custom(HopConfigBuildError::UnsupportedProtocol(scheme.into()))
         })?;
@@ -269,6 +270,12 @@ mod tests {
         assert!(
             serde_json::from_str::<HopConfig>(
                 r#"{"address": "tcp://127.0.0.1:1", "header_key": "aGVsbG8"}"#
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_str::<HopConfig>(
+                r#"{"address": "127.0.0.1:1", "udp": {"header_key": "aGVsbG8"}}"#
             )
             .is_err()
         );

@@ -102,7 +102,7 @@ impl FromStr for RouteAddr {
     type Err = ParseInternetAddrError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let (protocol, address) = s.split_once("://").unwrap_or(("udp", s));
+        let (protocol, address) = s.split_once("://").ok_or(ParseInternetAddrError)?;
         let address = address.parse()?;
         Ok(Self::from_parts(protocol, address))
     }
@@ -175,12 +175,8 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_address_defaults_to_the_udp_tag() {
-        let addr: RouteAddr = "127.0.0.1:1".parse().unwrap();
-        assert_eq!(
-            addr,
-            RouteAddr::from_parts("udp", "127.0.0.1:1".parse::<SocketAddr>().unwrap().into())
-        );
+    fn a_plain_address_without_a_scheme_is_rejected() {
+        assert!("127.0.0.1:1".parse::<RouteAddr>().is_err());
     }
 
     #[test]

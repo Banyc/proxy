@@ -1,13 +1,22 @@
+use common::{addr::InternetAddr, proxy_runtime::addr::RouteAddr};
+
+pub const UDP_PROTOCOL: &str = "udp";
+pub const UDP_BLOCK_NAME: &str = UDP_PROTOCOL;
+
+pub fn route_addr(address: InternetAddr) -> RouteAddr {
+    RouteAddr::from_parts(UDP_PROTOCOL, address)
+}
+
 pub mod access_server;
 pub mod proxy_server;
 
 pub struct UdpHopSpec;
 impl crate::route::HopProtocolSpec for UdpHopSpec {
     fn scheme(&self) -> &'static str {
-        "udp"
+        UDP_PROTOCOL
     }
     fn block_name(&self) -> &'static str {
-        "udp"
+        UDP_BLOCK_NAME
     }
     fn parse(
         &self,
@@ -45,4 +54,115 @@ pub fn hop_config(
         auth,
         common::proxy_runtime::connect::stream::StreamObfuscation::default(),
     ))
+}
+
+#[derive(Debug)]
+pub struct UdpTracer {
+    pool: std::sync::Arc<primitive::arena::obj_pool::ArcObjPool<bytes::BytesMut>>,
+    context: common::proxy_runtime::context::UdpRuntime,
+}
+impl UdpTracer {
+    pub fn new(context: common::proxy_runtime::context::UdpRuntime) -> Self {
+        let pool = primitive::arena::obj_pool::ArcObjPool::new(
+            None,
+            std::num::NonZeroUsize::new(1).unwrap(),
+            || bytes::BytesMut::with_capacity(common::udp_runtime::PACKET_BUFFER_LENGTH),
+            |buf| buf.clear(),
+        );
+        Self {
+            pool: std::sync::Arc::new(pool),
+            context,
+        }
+    }
+}
+impl<H: common::route::RouteHop> common::route::ProbeRtt<H> for UdpTracer {
+    fn probe_kind(&self) -> &'static str {
+        UDP_PROTOCOL
+    }
+    fn probe_rtt(
+        &self,
+        chain: &[H],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = common::route::ProbeOutcome> + Send>>
+    {
+        let pool = self.pool.clone();
+        let context = self.context.clone();
+        let chain: Vec<H> = chain.to_vec();
+        Box::pin(async move {
+            let mut pkt_buf = pool.take();
+            let outcome =
+                match common::proxy_runtime::client::udp::probe_rtt(&mut pkt_buf, &chain, &context)
+                    .await
+                {
+                    Ok((rtt, epilog)) => common::route::ProbeOutcome {
+                        rtt: Ok(rtt),
+                        epilog: epilog.fut,
+                    },
+                    Err(error) => common::route::ProbeOutcome {
+                        rtt: Err(error.into()),
+                        epilog: None,
+                    },
+                };
+            pool.put(pkt_buf);
+            outcome
+        })
+    }
+}
+
+/// Concrete mux UDP-flow adapter: owns the UDP protocol handler behind the
+/// shared mux abstraction.
+#[async_trait::async_trait]
+impl crate::stream_proto::streams::mux::MuxUdpFlowHandler
+    for common::proxy_runtime::conn_handler::udp::UdpProxyConnHandler
+{
+    async fn handle_udp_flow(
+        &self,
+        reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        writer: Box<dyn tokio::io::AsyncWrite + Unpin + Send>,
+        addr: crate::stream_proto::streams::mux::SocketAddrPair,
+    ) -> common::error::AnyResult {
+        let connection = common::proxy_runtime::connect::udp::UdpConnection::mux_io(
+            reader,
+            writer,
+            addr.local_addr,
+            addr.peer_addr,
+        );
+        let (reader, writer) = connection.into_split();
+        self.handle_tunnel_flow(reader, writer, addr.peer_addr)
+            .await?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum MuxUdpBuildError {
+    #[error("HeaderCrypto: {0}")]
+    HeaderCrypto(String),
+    #[error("PayloadCrypto: {0}")]
+    PayloadCrypto(String),
+}
+
+pub fn build_mux_udp_handler(
+    header_key: tokio_chacha20::config::ConfigBuilder,
+    payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
+    udp_context: common::proxy_runtime::context::UdpRuntime,
+    allow_loopback: bool,
+) -> Result<Box<dyn crate::stream_proto::streams::mux::MuxUdpFlowHandler>, MuxUdpBuildError> {
+    let header_crypto = header_key
+        .build()
+        .map_err(|e| MuxUdpBuildError::HeaderCrypto(e.source.to_string()))?;
+    let payload_crypto = match payload_key {
+        Some(key) => Some(
+            key.build()
+                .map_err(|e| MuxUdpBuildError::PayloadCrypto(e.source.to_string()))?,
+        ),
+        None => None,
+    };
+    let handler = common::proxy_runtime::conn_handler::udp::UdpProxyConnHandler::new(
+        header_crypto,
+        payload_crypto,
+        udp_context,
+        allow_loopback,
+        common::proxy_runtime::conn_handler::SpeedLimit::UNLIMITED,
+    );
+    Ok(Box::new(handler))
 }

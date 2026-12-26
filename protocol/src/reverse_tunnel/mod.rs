@@ -15,19 +15,21 @@
 mod initiator;
 mod loading;
 mod responder;
-mod wire;
+pub mod transport;
+pub(crate) mod wire;
 
 pub use initiator::{
     ReverseTunnelInitiator, ReverseTunnelInitiatorBuilder, ReverseTunnelInitiatorHandler,
 };
 pub use loading::{
     BuildError, PreparedReverseTunnel, ReverseTunnelConfig, ReverseTunnelInitiatorConfig,
-    ReverseTunnelInitiatorProtocol, ReverseTunnelLoader, ReverseTunnelLoaderSnapshot,
-    ReverseTunnelResponderConfig, ReverseTunnelResponderProtocol, prepare,
+    ReverseTunnelLoader, ReverseTunnelLoaderSnapshot, ReverseTunnelResponderConfig, prepare,
 };
-pub use responder::{
-    ReverseTunnelResponderHandler, RtpReverseTunnelResponder, RtpReverseTunnelResponderBuilder,
-    TcpReverseTunnelResponder, TcpReverseTunnelResponderBuilder,
+pub use responder::ReverseTunnelResponderHandler;
+pub(crate) use responder::responder_handler;
+pub use transport::{
+    ReverseTunnelInitiatorTransport, ReverseTunnelResponderServerImpl,
+    ReverseTunnelResponderTransport,
 };
 
 #[cfg(test)]
@@ -42,13 +44,17 @@ use common::{
 
 pub const REVERSE_TUNNEL_TCP_PROTOCOL: &str = "revtuntcp";
 pub const REVERSE_TUNNEL_RTP_PROTOCOL: &str = "revtunrtp";
+pub const REVERSE_TUNNEL_TCP_BLOCK: &str = "revtun_tcp";
+pub const REVERSE_TUNNEL_RTP_BLOCK: &str = "revtun_rtp";
 pub const MAX_REVERSE_TUNNEL_NAME_LEN: usize = 128;
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ReverseTunnelTransport {
     Tcp,
     Rtp,
 }
+#[cfg(test)]
 impl ReverseTunnelTransport {
     pub fn from_protocol(protocol: &str) -> Option<Self> {
         match protocol {
@@ -100,7 +106,7 @@ impl crate::route::HopProtocolSpec for RevTunTcpHopSpec {
         REVERSE_TUNNEL_TCP_PROTOCOL
     }
     fn block_name(&self) -> &'static str {
-        "revtun_tcp"
+        REVERSE_TUNNEL_TCP_BLOCK
     }
     fn parse(
         &self,
@@ -128,7 +134,7 @@ impl crate::route::HopProtocolSpec for RevTunRtpHopSpec {
         REVERSE_TUNNEL_RTP_PROTOCOL
     }
     fn block_name(&self) -> &'static str {
-        "revtun_rtp"
+        REVERSE_TUNNEL_RTP_BLOCK
     }
     fn parse(
         &self,

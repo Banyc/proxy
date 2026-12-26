@@ -27,7 +27,7 @@ const VALID: &str = r#"
 "hop1" = { address = "tcp://127.0.0.1:9", tcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk" } }
 
 [udp.upstream]
-"uhop1" = { address = "127.0.0.1:9", udp = { header_key = "cHJveHktZXhhbXBsZS1rZXk" } }
+"uhop1" = { address = "udp://127.0.0.1:9", udp = { header_key = "cHJveHktZXhhbXBsZS1rZXk" } }
 
 [access_server.stream.conn_selector]
 "default" = { chains = [{ weight = 1, chain = ["hop1"] }], probe_rtt = false }

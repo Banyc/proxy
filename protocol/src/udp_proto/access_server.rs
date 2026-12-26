@@ -131,8 +131,12 @@ impl UdpAccessConnHandler {
                 non_empty_conn_selector.choose_chain().chain.clone()
             }
         };
-        let upstream =
-            UdpProxyClient::establish(chain, self.destination.clone(), &self.udp_runtime).await?;
+        let upstream = UdpProxyClient::establish(
+            chain,
+            crate::udp_proto::route_addr(self.destination.clone()),
+            &self.udp_runtime,
+        )
+        .await?;
         let upstream_remote = upstream.remote_addr().clone();
         let (upstream_read, upstream_write) = upstream.into_split();
         let speed_limiter = self.speed_limiter.clone();
@@ -179,9 +183,9 @@ impl UdpServerHandleConn for UdpAccessConnHandler {
     fn parse_packet_route(&self, _buf: &mut io::Cursor<&[u8]>) -> Option<UdpPacketRoute> {
         Some(UdpPacketRoute::Routed {
             flow_id: None,
-            upstream: Some(UpstreamAddr(
-                common::proxy_runtime::addr::RouteAddr::from_parts("udp", self.destination.clone()),
-            )),
+            upstream: Some(UpstreamAddr(crate::udp_proto::route_addr(
+                self.destination.clone(),
+            ))),
         })
     }
 
@@ -196,13 +200,18 @@ impl UdpServerHandleConn for UdpAccessConnHandler {
     }
 }
 
+impl loading::ReloadIdentity for UdpAccessServerBuilder {
+    fn reload_identity(&self) -> Arc<str> {
+        self.listen_addr.clone()
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     use ae::anti_replay::TimeValidator;
     use common::{
         connect::{ConnectorConfig, connector_config_cell},
-        proxy_runtime::{addr::RouteAddr, connect::udp::UdpConnector},
+        proxy_runtime::connect::udp::UdpConnector,
         route::RouteSelector,
         udp_runtime::server::UdpPacketRoute,
     };
@@ -244,14 +253,8 @@ mod tests {
             route,
             Some(UdpPacketRoute::Routed {
                 flow_id: None,
-                upstream: Some(UpstreamAddr(RouteAddr::from_parts("udp", destination))),
+                upstream: Some(UpstreamAddr(crate::udp_proto::route_addr(destination))),
             })
         );
-    }
-}
-
-impl loading::ReloadIdentity for UdpAccessServerBuilder {
-    fn reload_identity(&self) -> Arc<str> {
-        self.listen_addr.clone()
     }
 }

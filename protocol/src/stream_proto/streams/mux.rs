@@ -9,13 +9,11 @@ use std::{
     time::Duration,
 };
 
+use async_trait::async_trait;
 use common::{
     connect::ConnectorResetSignal,
-    proxy_runtime::{
-        conn_handler::{SpeedLimit, stream::StreamProxyConnHandler, udp::UdpProxyConnHandler},
-        connect::udp::UdpConnection,
-        context::UdpRuntime,
-    },
+    error::AnyResult,
+    proxy_runtime::conn_handler::stream::StreamProxyConnHandler,
     stream_runtime::{HasIoAddr, IoConnection, OwnedIoStream, StreamServerHandleConn},
 };
 use metrics::counter;
@@ -138,13 +136,24 @@ impl Future for MuxConnectorDriver {
     }
 }
 
+/// One mux UDP flow handler, implemented by the UDP protocol module.
+#[async_trait]
+pub trait MuxUdpFlowHandler: std::fmt::Debug + Send + Sync + 'static {
+    async fn handle_udp_flow(
+        &self,
+        reader: Box<dyn AsyncRead + Unpin + Send>,
+        writer: Box<dyn AsyncWrite + Unpin + Send>,
+        addr: SocketAddrPair,
+    ) -> AnyResult;
+}
+
 /// The combined stream + optional UDP proxy handler behind a mux proxy
 /// listener. The two handlers share the listener's header/payload keys, and
 /// bundling them lets a reload hot-swap both at once.
 #[derive(Debug)]
 pub struct MuxProxyHandler {
     pub stream: StreamProxyConnHandler,
-    pub udp: Option<UdpProxyConnHandler>,
+    pub udp: Option<Box<dyn MuxUdpFlowHandler>>,
 }
 impl common::loading::HandleConn for MuxProxyHandler {}
 impl StreamServerHandleConn for MuxProxyHandler {
@@ -156,8 +165,8 @@ impl StreamServerHandleConn for MuxProxyHandler {
     }
 }
 impl MuxProxyConnHandler for MuxProxyHandler {
-    fn udp_proxy(&self) -> Option<&UdpProxyConnHandler> {
-        self.udp.as_ref()
+    fn udp_flow_handler(&self) -> Option<&dyn MuxUdpFlowHandler> {
+        self.udp.as_deref()
     }
 }
 
@@ -166,7 +175,7 @@ impl MuxProxyConnHandler for MuxProxyHandler {
 /// Implemented by [`MuxProxyHandler`]; generic over `ConnHandler` so the
 /// mux servers stay independent of the concrete handler type.
 pub trait MuxProxyConnHandler: StreamServerHandleConn + Send + Sync + 'static {
-    fn udp_proxy(&self) -> Option<&UdpProxyConnHandler>;
+    fn udp_flow_handler(&self) -> Option<&dyn MuxUdpFlowHandler>;
 }
 
 impl From<rtp_mux::SocketAddrPair> for SocketAddrPair {
@@ -211,7 +220,7 @@ pub async fn dispatch_mux_flow<ConnHandler, S, Wrapped, WrapStream>(
             conn_handler.handle_stream(stream).await;
         }
         MuxFlowKind::Udp => {
-            let Some(udp_proxy) = conn_handler.udp_proxy() else {
+            let Some(udp_handler) = conn_handler.udp_flow_handler() else {
                 warn!(
                     ?addr,
                     "UDP mux flow received but the proxy has no UDP handler"
@@ -220,52 +229,14 @@ pub async fn dispatch_mux_flow<ConnHandler, S, Wrapped, WrapStream>(
             };
             counter!(udp_flows_counter).increment(1);
             let (reader, writer) = tokio::io::split(stream);
-            let connection = UdpConnection::mux_io(reader, writer, addr.local_addr, addr.peer_addr);
-            let (reader, writer) = connection.into_split();
-            if let Err(error) = udp_proxy
-                .handle_tunnel_flow(reader, writer, addr.peer_addr)
+            if let Err(error) = udp_handler
+                .handle_udp_flow(Box::new(reader), Box::new(writer), addr)
                 .await
             {
                 warn!(?error, ?addr, "Mux UDP flow failed");
             }
         }
     }
-}
-
-/// Build the UDP proxy handler for a mux proxy listener from the same
-/// header/payload keys as its stream handler, so both sides of the flow
-/// share one wire-format/crypto config.
-pub fn build_udp_proxy_handler(
-    header_key: tokio_chacha20::config::ConfigBuilder,
-    payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
-    udp_context: UdpRuntime,
-    allow_loopback: bool,
-) -> Result<Option<UdpProxyConnHandler>, MuxProxyUdpBuildError> {
-    let header_crypto = header_key
-        .build()
-        .map_err(|e| MuxProxyUdpBuildError::HeaderCrypto(e.source.to_string()))?;
-    let payload_crypto = match payload_key {
-        Some(key) => Some(
-            key.build()
-                .map_err(|e| MuxProxyUdpBuildError::PayloadCrypto(e.source.to_string()))?,
-        ),
-        None => None,
-    };
-    Ok(Some(UdpProxyConnHandler::new(
-        header_crypto,
-        payload_crypto,
-        udp_context,
-        allow_loopback,
-        SpeedLimit::UNLIMITED,
-    )))
-}
-
-#[derive(Debug, Error)]
-pub enum MuxProxyUdpBuildError {
-    #[error("HeaderCrypto: {0}")]
-    HeaderCrypto(String),
-    #[error("PayloadCrypto: {0}")]
-    PayloadCrypto(String),
 }
 
 pub fn server_mux_config() -> MuxConfig {
@@ -533,6 +504,34 @@ impl<R, W> HasIoAddr for AddressedMuxStream<R, W> {
     }
 }
 
+/// Wrap a mux connector (handle + driver) as the stream connector and UDP
+/// dialer pair, spawning the driver into the actively-reaped `drivers` set.
+pub fn spawn_mux_connector<C>(
+    connector: C,
+    driver: MuxConnectorDriver,
+    drivers: &mut tokio::task::JoinSet<common::error::AnyResult>,
+) -> (
+    std::sync::Arc<dyn common::proxy_runtime::connect::stream::StreamConnect>,
+    Option<std::sync::Arc<dyn common::proxy_runtime::connect::udp::UdpMuxDialer>>,
+)
+where
+    C: common::proxy_runtime::connect::stream::StreamConnect
+        + common::proxy_runtime::connect::udp::UdpMuxDialer
+        + 'static,
+{
+    use common::proxy_runtime::connect::stream::StreamConnect;
+    use common::proxy_runtime::connect::udp::UdpMuxDialer;
+    use std::sync::Arc;
+    let connector = Arc::new(connector);
+    drivers.spawn(async move {
+        let error = driver.await;
+        Err(Box::new(error) as common::error::AnyError)
+    });
+    (
+        Arc::clone(&connector) as Arc<dyn StreamConnect>,
+        Some(connector as Arc<dyn UdpMuxDialer>),
+    )
+}
 #[cfg(test)]
 mod tests {
     use super::*;

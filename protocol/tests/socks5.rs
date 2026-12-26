@@ -40,10 +40,10 @@ use protocol::{
         server::{tcp::Socks5ServerTcpAccessConnHandler, udp::Socks5ServerUdpAccessConnHandler},
     },
     stream_proto::{
-        addr::ConcreteStreamType,
         connect::build_concrete_stream_connector_table,
         streams::tcp::{listener::TcpServer, proxy_server::build_tcp_proxy_server},
     },
+    transport::tcp::TCP_PROTOCOL,
 };
 use swap::Swap;
 use tokio::{
@@ -207,7 +207,7 @@ async fn spawn_guarded_tcp_proxy(tasks: &mut Tasks) -> HopConfig {
     });
     protocol::stream_proto::streams::tcp::hop_config(
         None,
-        RouteAddr::from_parts(ConcreteStreamType::Tcp.to_string(), addr.into()),
+        RouteAddr::from_parts(TCP_PROTOCOL.to_string(), addr.into()),
         crypto,
         None,
     )
@@ -247,7 +247,7 @@ async fn spawn_tcp_greet(tasks: &mut Tasks, req: &[u8], resp: &[u8], accepts: us
             result.unwrap();
         }
     });
-    RouteAddr::from_parts(ConcreteStreamType::Tcp.to_string(), addr.into())
+    RouteAddr::from_parts(TCP_PROTOCOL.to_string(), addr.into())
 }
 
 async fn socks5_negotiate_no_auth(stream: &mut TcpStream) {

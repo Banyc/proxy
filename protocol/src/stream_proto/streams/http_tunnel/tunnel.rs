@@ -1,13 +1,11 @@
 use std::{fmt, net::SocketAddr};
 
 use super::upstream;
-use crate::stream_proto::{
-    addr::ConcreteStreamType,
-    streams::http_tunnel::{
-        HttpAccessConnContext, HttpFailureReporter, HttpResult, TunnelError, full, host_and_port,
-        redacted_uri, respond_with_rejection,
-    },
+use crate::stream_proto::streams::http_tunnel::{
+    HttpAccessConnContext, HttpFailureReporter, HttpResult, TunnelError, full, host_and_port,
+    redacted_uri, respond_with_rejection,
 };
+use crate::transport::tcp::route_addr as tcp_route;
 use bytes::Bytes;
 use common::{
     addr::InternetAddr,
@@ -74,7 +72,7 @@ async fn dispatch(
 ) -> HttpResult {
     let method = req.method().to_string();
     let uri = redacted_uri(req.uri());
-    let dst_route = RouteAddr::from_parts(ConcreteStreamType::Tcp.to_string(), dst_addr.clone());
+    let dst_route = tcp_route(dst_addr.clone());
     let action = ctx.route_table.action(&dst_addr);
     let Some(plan) = upstream::plan(dst_route.clone(), action) else {
         trace!(addr = ?dst_addr, "Blocked CONNECT");

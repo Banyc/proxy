@@ -770,7 +770,7 @@ mod tests {
         use crate::proxy_runtime::addr::RouteAddr;
         Flow {
             upstream: Some(UpstreamAddr(RouteAddr::from_parts(
-                "udp",
+                "test-udp",
                 "127.0.0.1:1"
                     .parse::<std::net::SocketAddr>()
                     .unwrap()

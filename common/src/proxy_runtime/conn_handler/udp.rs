@@ -707,7 +707,7 @@ mod tests {
         use crate::proxy_runtime::relay::udp::CopyBiError;
 
         let addr = crate::proxy_runtime::addr::RouteAddr::from_parts(
-            "udp",
+            "test-udp",
             "127.0.0.1:9".parse().unwrap(),
         );
         let cases = [
@@ -867,7 +867,7 @@ mod tests {
             &mut packet,
             &RouteRequest::<crate::proxy_runtime::addr::RouteAddr> {
                 upstream: Some(crate::proxy_runtime::addr::RouteAddr::from_parts(
-                    "udp",
+                    "test-udp",
                     "127.0.0.1:9".parse().unwrap(),
                 )),
             },
@@ -908,7 +908,7 @@ mod tests {
                 assert_eq!(
                     flow.upstream.0,
                     crate::proxy_runtime::addr::RouteAddr::from_parts(
-                        "udp",
+                        "test-udp",
                         "127.0.0.1:9".parse().unwrap()
                     )
                 );

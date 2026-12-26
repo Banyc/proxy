@@ -33,13 +33,13 @@ use protocol::route::{
     HopConfig, RouteAction, RouteSelector, RouteTable, RouteTableEntry, WeightedRouteChain,
 };
 use protocol::stream_proto::{
-    addr::ConcreteStreamType,
     connect::build_concrete_stream_connector_table,
     streams::{
         http_tunnel::HttpAccessConnHandler,
         tcp::{listener::TcpServer, proxy_server::build_tcp_proxy_server},
     },
 };
+use protocol::transport::tcp::TCP_PROTOCOL;
 use swap::Swap;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -181,7 +181,7 @@ async fn spawn_tcp_greet(tasks: &mut Tasks, req: &[u8], resp: &[u8], accepts: us
             result.unwrap();
         }
     });
-    RouteAddr::from_parts(ConcreteStreamType::Tcp.to_string(), addr.into())
+    RouteAddr::from_parts(TCP_PROTOCOL.to_string(), addr.into())
 }
 
 /// A minimal HTTP/1.1 origin: reads one request head, asserts it starts with
@@ -287,7 +287,7 @@ async fn connect_direct_relays_bytes_byte_exact() {
     let greet = spawn_tcp_greet(&mut tasks, req_msg, resp_msg, 1).await;
 
     let mut stream = TcpStream::connect(server_addr).await.unwrap();
-    let head = http_connect(&mut stream, &greet.address()).await;
+    let head = http_connect(&mut stream, greet.address()).await;
     assert!(
         head.starts_with("HTTP/1.1 200"),
         "a CONNECT to a direct destination must be accepted: {head:?}"
@@ -417,7 +417,7 @@ async fn spawn_guarded_tcp_proxy(tasks: &mut Tasks) -> HopConfig {
     });
     protocol::stream_proto::streams::tcp::hop_config(
         None,
-        RouteAddr::from_parts(ConcreteStreamType::Tcp.to_string(), addr.into()),
+        RouteAddr::from_parts(TCP_PROTOCOL.to_string(), addr.into()),
         crypto,
         None,
     )
@@ -465,7 +465,7 @@ async fn connect_routes_through_a_configured_proxy_chain() {
     let greet = spawn_tcp_greet(&mut tasks, req_msg, b"never relayed", 1).await;
 
     let mut stream = TcpStream::connect(server_addr).await.unwrap();
-    let head = http_connect(&mut stream, &greet.address()).await;
+    let head = http_connect(&mut stream, greet.address()).await;
     assert!(
         head.starts_with("HTTP/1.1 200"),
         "the access server establishes the chain before relaying: {head:?}"

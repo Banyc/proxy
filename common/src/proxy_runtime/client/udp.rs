@@ -17,19 +17,17 @@ use crate::{
             udp::{ShutdownOutcome, UdpRecv, UdpSend},
         },
     },
-    route::{HopConfig, ProbeRtt, RouteHop, convert_proxies_to_header_crypto_pairs},
+    route::{HopConfig, RouteHop, convert_proxies_to_header_crypto_pairs},
     ttl_cell::RegeneratingHeader,
     udp_runtime::{PACKET_BUFFER_LENGTH, UDP_FLOW_TIMEOUT},
 };
 use ae::anti_replay::{TimeValidator, ValidatorRef};
 use bytes::BytesMut;
 use metrics::counter;
-use primitive::arena::obj_pool::ArcObjPool;
 use std::{
     fmt,
     io::{self, Write},
     net::SocketAddr,
-    num::NonZeroUsize,
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
 };
@@ -91,24 +89,25 @@ impl<H: RouteHop> UdpProxyClient<H> {
     #[instrument(skip_all)]
     pub async fn establish(
         proxies: Arc<[H]>,
-        destination: InternetAddr,
+        destination: RouteAddr,
         context: &UdpRuntime,
     ) -> Result<UdpProxyClient<H>, EstablishError> {
         let route_confirmation = Arc::new(RouteConfirmation::default());
         let flow_id = UdpFlowId::random();
         if proxies.is_empty() {
-            let addr = *destination
+            let destination_address = destination.address().clone();
+            let addr = *destination_address
                 .to_socket_addrs()
                 .await
                 .map_err(|e| EstablishError::ResolveDestination {
                     source: e,
-                    addr: destination.clone(),
+                    addr: destination_address.clone(),
                 })?
                 .first();
             let upstream = context.connector.connect(addr).await.map_err(|e| {
                 EstablishError::ConnectDestination {
                     source: e,
-                    addr: destination.clone(),
+                    addr: destination_address.clone(),
                     sock_addr: addr,
                 }
             })?;
@@ -133,7 +132,7 @@ impl<H: RouteHop> UdpProxyClient<H> {
             return Ok(UdpProxyClient {
                 write,
                 read,
-                upstream_addr: destination,
+                upstream_addr: destination_address,
             });
         }
         let proxy_addr = proxies[0].address().clone();
@@ -149,10 +148,7 @@ impl<H: RouteHop> UdpProxyClient<H> {
                 source,
                 addr: proxy_addr.clone(),
             })?;
-        let pairs = convert_proxies_to_header_crypto_pairs(
-            &proxies,
-            Some(RouteAddr::from_parts("udp", destination)),
-        );
+        let pairs = convert_proxies_to_header_crypto_pairs(&proxies, Some(destination));
         let pairs = pairs
             .into_iter()
             .collect::<Vec<(RouteRequest<RouteAddr>, &tokio_chacha20::config::Config)>>();
@@ -521,57 +517,6 @@ impl fmt::Display for RecvError {
     }
 }
 
-#[derive(Debug)]
-pub struct UdpTracer {
-    pool: Arc<ArcObjPool<BytesMut>>,
-    context: UdpRuntime,
-}
-impl UdpTracer {
-    pub fn new(context: UdpRuntime) -> Self {
-        let pool = ArcObjPool::new(
-            None,
-            NonZeroUsize::new(1).unwrap(),
-            || BytesMut::with_capacity(PACKET_BUFFER_LENGTH),
-            |buf| buf.clear(),
-        );
-        Self {
-            pool: Arc::new(pool),
-            context,
-        }
-    }
-}
-impl<H: RouteHop> ProbeRtt<H> for UdpTracer {
-    fn probe_kind(&self) -> &'static str {
-        "udp"
-    }
-    fn probe_rtt(
-        &self,
-        chain: &[H],
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::route::ProbeOutcome> + Send>>
-    {
-        let pool = self.pool.clone();
-        let context = self.context.clone();
-        let chain: Vec<H> = chain.to_vec();
-        Box::pin(async move {
-            let mut pkt_buf = pool.take();
-            let outcome = match probe_rtt(&mut pkt_buf, &chain, &context).await {
-                Ok((rtt, epilog)) => crate::route::ProbeOutcome {
-                    rtt: Ok(rtt),
-                    // The teardown epilog is handed to the caller so it is
-                    // owned and reaped by `probe_task`'s scoped JoinSet
-                    // instead of escaping as a detached task.
-                    epilog: epilog.fut,
-                },
-                Err(error) => crate::route::ProbeOutcome {
-                    rtt: Err(error.into()),
-                    epilog: None,
-                },
-            };
-            pool.put(pkt_buf);
-            outcome
-        })
-    }
-}
 /// The probe flow's end state, reported through the completion signal
 /// returned with [`probe_rtt`]. The flow has actually terminated once the
 /// receiver leaves the pending state. [`ProbeFlowEnd::Eof`] and
@@ -858,7 +803,10 @@ mod tests {
         let crypto = tokio_chacha20::config::Config::new([7; tokio_chacha20::KEY_BYTES].into());
         let node = crate::route::HopConfig::new(
             None,
-            RouteAddr::from_parts("udp", "127.0.0.1:9".parse::<SocketAddr>().unwrap().into()),
+            RouteAddr::from_parts(
+                "test-udp",
+                "127.0.0.1:9".parse::<SocketAddr>().unwrap().into(),
+            ),
             crypto.clone(),
             None,
         )
@@ -873,7 +821,7 @@ mod tests {
                         &mut buf,
                         &RouteRequest {
                             upstream: Some(RouteAddr::from_parts(
-                                "udp",
+                                "test-udp",
                                 "127.0.0.1:9".parse::<SocketAddr>().unwrap().into(),
                             )),
                         },
@@ -1067,7 +1015,7 @@ mod tests {
         let flow_id = UdpFlowId::from_bytes([5; UDP_FLOW_ID_LEN]);
         let request = RouteRequest {
             upstream: Some(RouteAddr::from_parts(
-                "udp",
+                "test-udp",
                 "127.0.0.1:9".parse::<SocketAddr>().unwrap().into(),
             )),
         };
@@ -1106,8 +1054,10 @@ mod tests {
 
         let crypto = tokio_chacha20::config::Config::new([7; tokio_chacha20::KEY_BYTES].into());
         let flow_id = UdpFlowId::from_bytes([5; UDP_FLOW_ID_LEN]);
-        let upstream =
-            RouteAddr::from_parts("udp", "127.0.0.1:9".parse::<SocketAddr>().unwrap().into());
+        let upstream = RouteAddr::from_parts(
+            "test-udp",
+            "127.0.0.1:9".parse::<SocketAddr>().unwrap().into(),
+        );
         let request = RouteRequest {
             upstream: Some(upstream.clone()),
         };
@@ -1150,7 +1100,10 @@ mod tests {
         let (upstream_read, _upstream_write) = connection.into_split();
         let node = crate::route::HopConfig::new(
             None,
-            RouteAddr::from_parts("udp", "127.0.0.1:9".parse::<SocketAddr>().unwrap().into()),
+            RouteAddr::from_parts(
+                "test-udp",
+                "127.0.0.1:9".parse::<SocketAddr>().unwrap().into(),
+            ),
             crypto,
             None,
         )

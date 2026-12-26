@@ -221,3 +221,22 @@ impl HasIoAddr for ProxyRtpMuxClientStream {
         Ok(self.0.addr().local_addr)
     }
 }
+
+pub fn build_connector(
+    config: common::connect::ConnectorBindReader,
+    reset: common::connect::ConnectorResetSignal,
+    cc_link: Option<rtp::cc::CcSignalHub>,
+    drivers: &mut tokio::task::JoinSet<common::error::AnyResult>,
+) -> (
+    Arc<dyn common::proxy_runtime::connect::stream::StreamConnect>,
+    Option<Arc<dyn common::proxy_runtime::connect::udp::UdpMuxDialer>>,
+) {
+    let (connector, driver) = RtpMuxConnector::new(config, reset, cc_link);
+    crate::stream_proto::streams::mux::spawn_mux_connector(connector, driver, drivers)
+}
+
+pub const STREAM_SPEC: crate::stream_proto::protos::StreamProtocolSpec =
+    crate::stream_proto::protos::StreamProtocolSpec {
+        name: super::RTP_MUX_PROTOCOL,
+        build: build_connector,
+    };

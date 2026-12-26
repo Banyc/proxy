@@ -32,7 +32,7 @@ impl fmt::Display for TcpAccessLog {
     }
 }
 
-use super::listener::TcpServer;
+use crate::transport::tcp::TcpServer;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -188,6 +188,11 @@ impl StreamServerHandleConn for TcpAccessConnHandler {
     }
 }
 
+impl loading::ReloadIdentity for TcpAccessServerBuilder {
+    fn reload_identity(&self) -> Arc<str> {
+        self.listen_addr.clone()
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,11 +221,5 @@ mod tests {
         let rendered = log.to_string();
         assert!(rendered.starts_with("2.0s,"), "{rendered}");
         assert!(rendered.ends_with(",dst:tcp://10.0.0.3:6000"), "{rendered}");
-    }
-}
-
-impl loading::ReloadIdentity for TcpAccessServerBuilder {
-    fn reload_identity(&self) -> Arc<str> {
-        self.listen_addr.clone()
     }
 }

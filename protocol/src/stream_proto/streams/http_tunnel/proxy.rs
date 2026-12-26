@@ -2,13 +2,11 @@ use std::{fmt, net::SocketAddr, ops::Deref, sync::Arc, time::SystemTime};
 
 use super::authority::get_authority_from_req;
 use super::upstream;
-use crate::stream_proto::{
-    addr::ConcreteStreamType,
-    streams::http_tunnel::{
-        HttpAccessConnContext, HttpFailureReporter, HttpResult, TunnelError, redacted_uri,
-        respond_with_rejection,
-    },
+use crate::stream_proto::streams::http_tunnel::{
+    HttpAccessConnContext, HttpFailureReporter, HttpResult, TunnelError, redacted_uri,
+    respond_with_rejection,
 };
+use crate::transport::tcp::route_addr as tcp_route;
 use common::{
     addr::{InternetAddr, InternetAddrKind},
     log::Timing,
@@ -85,7 +83,7 @@ pub async fn dispatch_proxy(
         }
     };
     reporter.set_destination(dst_addr.to_string());
-    let dst_addr_stream = RouteAddr::from_parts(ConcreteStreamType::Tcp.to_string(), dst_addr);
+    let dst_addr_stream = tcp_route(dst_addr);
     let req = req_modify_path(req);
     let router = upstream::Router::from_ctx(ctx);
     let proxy_ctx = HttpProxyContext {

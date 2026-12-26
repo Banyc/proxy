@@ -20,10 +20,8 @@ use common::{
 };
 
 use crate::route::{RouteAction, RouteSelector, RouteTable};
-use crate::stream_proto::streams::{
-    http_tunnel::{HttpAccessConnContext, TunnelError},
-    tcp::listener::TCP_STREAM_TYPE,
-};
+use crate::stream_proto::streams::http_tunnel::{HttpAccessConnContext, TunnelError};
+use crate::transport::tcp::TCP_PROTOCOL;
 
 /// The routed destination, resolved into an establishable connection plan.
 #[derive(Clone)]
@@ -72,7 +70,7 @@ pub(super) async fn connect(plan: RoutePlan, router: &Router) -> Result<Upstream
                 .stream
                 .connector_table
                 .timed_connect_any(
-                    TCP_STREAM_TYPE,
+                    TCP_PROTOCOL,
                     sock_addrs,
                     common::proxy_runtime::connect::stream::StreamObfuscation::default(),
                     UDP_FLOW_TIMEOUT,

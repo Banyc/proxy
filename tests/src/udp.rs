@@ -71,6 +71,10 @@ mod tests {
         spawn_proxy_(scope, addr, false, false).await
     }
 
+    fn udp_route(addr: InternetAddr) -> RouteAddr {
+        protocol::udp_proto::route_addr(addr)
+    }
+
     fn free_udp_port_pair() -> (u16, u16) {
         let a = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let b = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -174,7 +178,7 @@ mod tests {
                 // Connect to proxy server
                 let client = tokio::time::timeout(
                     std::time::Duration::from_secs(30),
-                    UdpProxyClient::establish(proxies.clone(), greet_addr, &context),
+                    UdpProxyClient::establish(proxies.clone(), udp_route(greet_addr), &context),
                 )
                 .await
                 .expect("timed out establishing the UDP proxy session")
@@ -219,7 +223,7 @@ mod tests {
             .run(async {
                 let client = tokio::time::timeout(
                     Duration::from_secs(30),
-                    UdpProxyClient::establish(proxies.clone(), destination, &context),
+                    UdpProxyClient::establish(proxies.clone(), udp_route(destination), &context),
                 )
                 .await
                 .expect("timed out establishing the encrypted UDP proxy chain")
@@ -273,7 +277,7 @@ mod tests {
                         // Connect to proxy server
                         let client = tokio::time::timeout(
                             std::time::Duration::from_secs(30),
-                            UdpProxyClient::establish(proxies, greet_addr, &context),
+                            UdpProxyClient::establish(proxies, udp_route(greet_addr), &context),
                         )
                         .await
                         .expect("timed out establishing the UDP proxy session")
@@ -331,7 +335,11 @@ mod tests {
                             // Connect to proxy server
                             let client = tokio::time::timeout(
                                 std::time::Duration::from_secs(30),
-                                UdpProxyClient::establish(proxies.clone(), greet_addr, &context),
+                                UdpProxyClient::establish(
+                                    proxies.clone(),
+                                    udp_route(greet_addr),
+                                    &context,
+                                ),
                             )
                             .await
                             .expect("timed out establishing the UDP proxy session")
@@ -370,7 +378,7 @@ mod tests {
                     std::time::Duration::from_secs(30),
                     UdpProxyClient::establish(
                         vec![proxy_1_config.clone(), proxy_2_config, proxy_3_config].into(),
-                        greet_addr,
+                        udp_route(greet_addr),
                         &context,
                     ),
                 )
@@ -417,7 +425,11 @@ mod tests {
             .run(async {
                 let client = tokio::time::timeout(
                     std::time::Duration::from_secs(30),
-                    UdpProxyClient::establish(vec![proxy_config.clone()].into(), mapped, &context),
+                    UdpProxyClient::establish(
+                        vec![proxy_config.clone()].into(),
+                        udp_route(mapped),
+                        &context,
+                    ),
                 )
                 .await
                 .expect("timed out establishing the UDP proxy session")
@@ -458,7 +470,7 @@ mod tests {
                     std::time::Duration::from_secs(30),
                     UdpProxyClient::establish(
                         vec![proxy_config.clone()].into(),
-                        unspecified,
+                        udp_route(unspecified),
                         &context,
                     ),
                 )
@@ -507,7 +519,7 @@ mod tests {
                     std::time::Duration::from_secs(30),
                     UdpProxyClient::establish(
                         vec![hop_1, hop_2, hop_3].into(),
-                        greet_addr,
+                        udp_route(greet_addr),
                         &context,
                     ),
                 )
@@ -570,7 +582,11 @@ mod tests {
             .run(async {
                 let client = tokio::time::timeout(
                     Duration::from_secs(30),
-                    UdpProxyClient::establish(vec![mismatched].into(), destination, &context),
+                    UdpProxyClient::establish(
+                        vec![mismatched].into(),
+                        udp_route(destination),
+                        &context,
+                    ),
                 )
                 .await
                 .expect("timed out establishing the mismatched-key UDP session")
@@ -614,7 +630,7 @@ mod tests {
                 // Connect to proxy server
                 let client = tokio::time::timeout(
                     std::time::Duration::from_secs(30),
-                    UdpProxyClient::establish(vec![].into(), greet_addr, &context),
+                    UdpProxyClient::establish(vec![].into(), udp_route(greet_addr), &context),
                 )
                 .await
                 .expect("timed out establishing the UDP proxy session")
@@ -724,7 +740,7 @@ mod tests {
         );
         let handler = MuxProxyHandler {
             stream: stream_proxy,
-            udp: Some(udp_proxy),
+            udp: Some(Box::new(udp_proxy)),
         };
         let session_spawner = runtime.session_spawner.clone();
         let (set_conn_handler_tx, set_conn_handler_rx) = loading::replace_conn_handler_channel();
@@ -796,7 +812,11 @@ mod tests {
             .run(async {
                 let client = tokio::time::timeout(
                     Duration::from_secs(30),
-                    UdpProxyClient::establish(vec![proxy_config].into(), greet_addr, &runtime.udp),
+                    UdpProxyClient::establish(
+                        vec![proxy_config].into(),
+                        udp_route(greet_addr),
+                        &runtime.udp,
+                    ),
                 )
                 .await
                 .expect("timed out establishing the UDP session over the mux proxy")

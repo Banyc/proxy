@@ -31,13 +31,16 @@ mod tests {
     };
     use protocol::route::{HopConfig, RouteSelector};
     use protocol::stream_proto::streams::rtp_mux::RtpMuxPorts;
+    use protocol::stream_proto::streams::{
+        kcp::KCP_PROTOCOL, mptcp::MPTCP_PROTOCOL, rtp::RTP_PROTOCOL, rtp_mux::RTP_MUX_PROTOCOL,
+        tcp::TCP_PROTOCOL, tcp_mux::TCP_MUX_PROTOCOL,
+    };
     use protocol::stream_proto::{
-        addr::ConcreteStreamType,
         connect::build_concrete_stream_connector_table,
         streams::{
             kcp::build_kcp_proxy_server,
             mptcp::build_mptcp_proxy_server,
-            mux::{MuxProxyConnHandler, MuxProxyHandler},
+            mux::{MuxProxyConnHandler, MuxProxyHandler, MuxUdpFlowHandler},
             rtp::build_rtp_proxy_server,
             rtp_mux::build_rtp_mux_proxy_server,
             tcp::{
@@ -55,6 +58,33 @@ mod tests {
     };
 
     use crate::{STRESS_CHAINS, STRESS_PARALLEL, STRESS_SERIAL, scope::TestRuntimeScope};
+
+    #[derive(Debug, Clone, Copy)]
+    enum ConcreteStreamType {
+        Tcp,
+        TcpMux,
+        Kcp,
+        Mptcp,
+        Rtp,
+        RtpMux,
+    }
+    impl ConcreteStreamType {
+        fn as_str(self) -> &'static str {
+            match self {
+                Self::Tcp => TCP_PROTOCOL,
+                Self::TcpMux => TCP_MUX_PROTOCOL,
+                Self::Kcp => KCP_PROTOCOL,
+                Self::Mptcp => MPTCP_PROTOCOL,
+                Self::Rtp => RTP_PROTOCOL,
+                Self::RtpMux => RTP_MUX_PROTOCOL,
+            }
+        }
+    }
+    impl std::fmt::Display for ConcreteStreamType {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{}", self.as_str())
+        }
+    }
 
     fn create_random_crypto() -> tokio_chacha20::config::Config {
         let key: [u8; 32] = rand::random();
@@ -1307,7 +1337,7 @@ mod tests {
         }
     }
     impl MuxProxyConnHandler for EchoCountingHandler {
-        fn udp_proxy(&self) -> Option<&UdpProxyConnHandler> {
+        fn udp_flow_handler(&self) -> Option<&dyn MuxUdpFlowHandler> {
             None
         }
     }
@@ -1354,7 +1384,7 @@ mod tests {
         }
     }
     impl MuxProxyConnHandler for BlobEchoHandler {
-        fn udp_proxy(&self) -> Option<&UdpProxyConnHandler> {
+        fn udp_flow_handler(&self) -> Option<&dyn MuxUdpFlowHandler> {
             None
         }
     }
