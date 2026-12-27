@@ -127,8 +127,8 @@ impl TestScope {
 fn config_has_no_destination_field() {
     let config: ReverseTunnelConfig = serde_json::from_str(
             r#"{
-                "initiator": [{ "name": "private-a", "responder_addr": "tcp://127.0.0.1:7000", "tcp": { "header_key": "aGVsbG8" } }],
-                "responder": [{ "listen_addr": "rtpmux://127.0.0.1", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }]
+                "initiator": [{ "name": "private-a", "tcp": { "responder_addr": "127.0.0.1:7000", "header_key": "aGVsbG8" } }],
+                "responder": [{ "rtp_mux": { "listen_addr": "127.0.0.1", "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }]
             }"#,
         )
         .unwrap();
@@ -141,18 +141,14 @@ fn config_has_no_destination_field() {
 
 #[test]
 fn unsupported_physical_transports_are_rejected() {
-    let addr: RouteAddr = "rtp://127.0.0.1:7000".parse().unwrap();
-    assert!(matches!(
-        super::loading::transport_spec_for_address(&addr),
-        Err(BuildError::UnsupportedPhysicalTransport(_))
-    ));
+    assert!(super::loading::transport_spec_for_block("rtp").is_none());
 }
 
 #[test]
 fn responder_rejects_payload_key() {
     let error = serde_json::from_str::<ReverseTunnelConfig>(
             r#"{
-                "responder": [{ "listen_addr": "tcp://127.0.0.1:7000", "tcp": { "header_key": "aGVsbG8", "payload_key": "aGVsbG8" } }]
+                "responder": [{ "tcp": { "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8", "payload_key": "aGVsbG8" } }]
             }"#,
         )
         .unwrap_err();
@@ -162,25 +158,32 @@ fn responder_rejects_payload_key() {
 #[test]
 fn reverse_tunnel_rejects_removed_fec_option() {
     let error = serde_json::from_str::<ReverseTunnelConfig>(
-            r#"{ "initiator": [{ "name": "private-a", "responder_addr": "rtpmux://127.0.0.1", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 }, "fec": true } }], "responder": [{ "listen_addr": "rtpmux://127.0.0.1", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }] }"#,
+            r#"{ "initiator": [{ "name": "private-a", "rtp_mux": { "responder_addr": "127.0.0.1", "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 }, "fec": true } }], "responder": [{ "rtp_mux": { "listen_addr": "127.0.0.1", "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }] }"#,
         )
         .unwrap_err();
     assert!(error.to_string().contains("fec"), "{error}");
 }
 
 #[test]
-fn reverse_tunnel_configs_require_a_protocol_block_matching_the_address() {
+fn reverse_tunnel_configs_require_one_protocol_block_with_block_owned_address() {
     let old_flat = serde_json::from_str::<ReverseTunnelConfig>(
         r#"{ "initiator": [{ "name": "private-a", "responder_addr": "tcp://127.0.0.1:7000", "header_key": "aGVsbG8" }] }"#,
     );
     assert!(old_flat.is_err(), "old flat keys must be rejected");
-    let mismatch = serde_json::from_str::<ReverseTunnelConfig>(
-        r#"{ "responder": [{ "listen_addr": "rtpmux://127.0.0.1", "tcp": { "header_key": "aGVsbG8" } }] }"#,
+    let old_top_level = serde_json::from_str::<ReverseTunnelConfig>(
+        r#"{ "initiator": [{ "name": "private-a", "responder_addr": "tcp://127.0.0.1:7000", "tcp": { "header_key": "aGVsbG8" } }] }"#,
     );
-    let message = mismatch.unwrap_err().to_string();
-    assert!(message.contains("rtp_mux"), "{message}");
+    assert!(
+        old_top_level.is_err(),
+        "top-level responder_addr must be rejected"
+    );
+    let unknown = serde_json::from_str::<ReverseTunnelConfig>(
+        r#"{ "responder": [{ "rtp": { "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8" } }] }"#,
+    );
+    let message = unknown.unwrap_err().to_string();
+    assert!(message.contains("rtp"), "{message}");
     let misplaced = serde_json::from_str::<ReverseTunnelConfig>(
-        r#"{ "initiator": [{ "name": "private-a", "responder_addr": "tcp://127.0.0.1:7000", "tcp": { "header_key": "aGVsbG8", "zero_nonce_prefix": true } }] }"#,
+        r#"{ "initiator": [{ "name": "private-a", "tcp": { "responder_addr": "127.0.0.1:7000", "header_key": "aGVsbG8", "zero_nonce_prefix": true } }] }"#,
     );
     assert!(
         misplaced.is_err(),
@@ -192,8 +195,8 @@ fn reverse_tunnel_configs_require_a_protocol_block_matching_the_address() {
 fn reverse_tunnel_ports_are_explicit_and_host_only() {
     let config: ReverseTunnelConfig = serde_json::from_str(
         r#"{
-            "initiator": [{ "name": "private-a", "responder_addr": "rtpmux://127.0.0.1", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }],
-            "responder": [{ "listen_addr": "rtpmux://127.0.0.1", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }]
+            "initiator": [{ "name": "private-a", "rtp_mux": { "responder_addr": "127.0.0.1", "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }],
+            "responder": [{ "rtp_mux": { "listen_addr": "127.0.0.1", "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }]
         }"#,
     )
     .unwrap();
@@ -202,11 +205,12 @@ fn reverse_tunnel_ports_are_explicit_and_host_only() {
     assert_eq!(config.responder[0].protocol.interactive_port(), Some(7000));
     assert_eq!(config.responder[0].protocol.bulk_port(), Some(123));
     for bad in [
-        r#"{ "initiator": [{ "name": "private-a", "responder_addr": "rtpmux://127.0.0.1:7000", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }] }"#,
-        r#"{ "initiator": [{ "name": "private-a", "responder_addr": "rtpmux://127.0.0.1", "rtp_mux": { "header_key": "aGVsbG8" } }] }"#,
-        r#"{ "initiator": [{ "name": "private-a", "responder_addr": "rtpmux://127.0.0.1", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 7000 } } }] }"#,
-        r#"{ "responder": [{ "listen_addr": "rtpmux://127.0.0.1:7000", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }] }"#,
-        r#"{ "initiator": [{ "name": "private-a", "responder_addr": "tcp://127.0.0.1:7000", "tcp": { "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }] }"#,
+        r#"{ "initiator": [{ "name": "private-a", "rtp_mux": { "responder_addr": "rtpmux://127.0.0.1:7000", "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }] }"#,
+        r#"{ "initiator": [{ "name": "private-a", "rtp_mux": { "responder_addr": "127.0.0.1:7000", "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }] }"#,
+        r#"{ "initiator": [{ "name": "private-a", "rtp_mux": { "responder_addr": "127.0.0.1", "header_key": "aGVsbG8" } }] }"#,
+        r#"{ "initiator": [{ "name": "private-a", "rtp_mux": { "responder_addr": "127.0.0.1", "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 7000 } } }] }"#,
+        r#"{ "responder": [{ "rtp_mux": { "listen_addr": "rtpmux://127.0.0.1:7000", "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }] }"#,
+        r#"{ "initiator": [{ "name": "private-a", "tcp": { "responder_addr": "127.0.0.1:7000", "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }] }"#,
     ] {
         assert!(
             serde_json::from_str::<ReverseTunnelConfig>(bad).is_err(),

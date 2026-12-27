@@ -556,8 +556,7 @@ fn generation(note: &str, listeners: &[(&str, u16)], responder: bool, outbound_v
     if responder {
         out.push_str(&format!(
             "[[reverse_tunnel.responder]]\n\
-             listen_addr = \"tcp://127.0.0.1:0\"\n\
-             tcp = {{ header_key = \"{HEADER_KEY}\" }}\n"
+             tcp = {{ listen_addr = \"127.0.0.1:0\", header_key = \"{HEADER_KEY}\" }}\n"
         ));
     }
     out

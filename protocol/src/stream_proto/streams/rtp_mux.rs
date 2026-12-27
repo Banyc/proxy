@@ -32,6 +32,7 @@ pub use server::{RtpMuxServer, ServeError};
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RtpMuxListenerProtocolConfig {
+    pub listen_host: Arc<str>,
     pub header_key: tokio_chacha20::config::ConfigBuilder,
     pub payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
     /// The two explicit rtp_mux ports; both are required and non-zero.
@@ -44,7 +45,6 @@ pub struct RtpMuxListenerProtocolConfig {
 }
 #[derive(Debug, Clone)]
 pub struct RtpMuxProxyServerConfig {
-    pub listen_host: Arc<str>,
     pub allow_loopback: bool,
     pub speed_limit: Option<f64>,
     pub rtp_mux: RtpMuxListenerProtocolConfig,
@@ -52,7 +52,6 @@ pub struct RtpMuxProxyServerConfig {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RtpMuxProxyServerConfigSeed {
-    listen_host: Arc<str>,
     #[serde(default)]
     allow_loopback: bool,
     #[serde(default)]
@@ -66,9 +65,8 @@ impl<'de> Deserialize<'de> for RtpMuxProxyServerConfig {
     {
         use serde::de::Error as _;
         let seed = RtpMuxProxyServerConfigSeed::deserialize(deserializer)?;
-        validate_host_only(&seed.listen_host).map_err(D::Error::custom)?;
+        validate_host_only(&seed.rtp_mux.listen_host).map_err(D::Error::custom)?;
         Ok(Self {
-            listen_host: seed.listen_host,
             allow_loopback: seed.allow_loopback,
             speed_limit: seed.speed_limit,
             rtp_mux: seed.rtp_mux,
@@ -83,7 +81,7 @@ impl RtpMuxProxyServerConfig {
     ) -> RtpMuxProxyServerBuilder {
         let listen_label: Arc<str> = Arc::from(format!(
             "{}:{}/{}",
-            self.listen_host,
+            self.rtp_mux.listen_host,
             self.rtp_mux.ports.interactive_port(),
             self.rtp_mux.ports.bulk_port()
         ));
@@ -98,7 +96,7 @@ impl RtpMuxProxyServerConfig {
             listen_label.clone(),
         );
         RtpMuxProxyServerBuilder {
-            listen_host: self.listen_host,
+            listen_host: self.rtp_mux.listen_host,
             listen_label,
             ports,
             zero_nonce_prefix,
@@ -217,7 +215,7 @@ mod tests {
     #[test]
     fn server_config_rejects_removed_fec_option() {
         let error = serde_json::from_str::<RtpMuxProxyServerConfig>(
-            r#"{ "listen_host": "127.0.0.1", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 4500, "bulk": 123 }, "fec": true } }"#,
+            r#"{ "rtp_mux": { "listen_host": "127.0.0.1", "header_key": "aGVsbG8", "ports": { "interactive": 4500, "bulk": 123 }, "fec": true } }"#,
         )
         .unwrap_err();
         assert!(error.to_string().contains("fec"), "{error}");
@@ -226,21 +224,21 @@ mod tests {
     #[test]
     fn server_config_requires_explicit_ports_and_rejects_address_ports_and_old_keys() {
         let valid = serde_json::from_str::<RtpMuxProxyServerConfig>(
-            r#"{ "listen_host": "127.0.0.1", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 4500, "bulk": 123 }, "zero_nonce_prefix": true } }"#,
+            r#"{ "rtp_mux": { "listen_host": "127.0.0.1", "header_key": "aGVsbG8", "ports": { "interactive": 4500, "bulk": 123 }, "zero_nonce_prefix": true } }"#,
         )
         .unwrap();
         assert!(valid.rtp_mux.zero_nonce_prefix);
         assert_eq!(valid.rtp_mux.ports.interactive_port(), 4500);
         assert_eq!(valid.rtp_mux.ports.bulk_port(), 123);
         for bad in [
-            r#"{ "listen_host": "127.0.0.1:4500", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 4500, "bulk": 123 } } }"#,
-            r#"{ "listen_host": "127.0.0.1", "rtp_mux": { "header_key": "aGVsbG8" } }"#,
-            r#"{ "listen_host": "127.0.0.1", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 0, "bulk": 123 } } }"#,
-            r#"{ "listen_host": "127.0.0.1", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 4500, "bulk": 4500 } } }"#,
-            r#"{ "listen_addr": "127.0.0.1:7000", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 4500, "bulk": 123 } } }"#,
+            r#"{ "rtp_mux": { "listen_host": "127.0.0.1:4500", "header_key": "aGVsbG8", "ports": { "interactive": 4500, "bulk": 123 } } }"#,
+            r#"{ "rtp_mux": { "listen_host": "127.0.0.1", "header_key": "aGVsbG8" } }"#,
+            r#"{ "rtp_mux": { "listen_host": "127.0.0.1", "header_key": "aGVsbG8", "ports": { "interactive": 0, "bulk": 123 } } }"#,
+            r#"{ "rtp_mux": { "listen_host": "127.0.0.1", "header_key": "aGVsbG8", "ports": { "interactive": 4500, "bulk": 4500 } } }"#,
+            r#"{ "rtp_mux": { "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8", "ports": { "interactive": 4500, "bulk": 123 } } }"#,
             r#"{ "listen_host": "127.0.0.1", "header_key": "aGVsbG8" }"#,
-            r#"{ "listen_host": "127.0.0.1", "rtp_mux": { "header_key": "aGVsbG8", "bulk_port": 123 } }"#,
-            r#"{ "listen_host": "127.0.0.1", "rtp_mux": { "header_key": "aGVsbG8", "ports": { "interactive": 4500, "bulk": 123 }, "bulk_listen_addr": "0.0.0.0:123" } }"#,
+            r#"{ "rtp_mux": { "listen_host": "127.0.0.1", "header_key": "aGVsbG8", "bulk_port": 123 } }"#,
+            r#"{ "rtp_mux": { "listen_host": "127.0.0.1", "header_key": "aGVsbG8", "ports": { "interactive": 4500, "bulk": 123 }, "bulk_listen_addr": "0.0.0.0:123" } }"#,
         ] {
             assert!(
                 serde_json::from_str::<RtpMuxProxyServerConfig>(bad).is_err(),
@@ -392,21 +390,17 @@ pub fn parse_rtpmux_host(
 
 pub struct RtpMuxHopSpec;
 impl crate::route::HopProtocolSpec for RtpMuxHopSpec {
-    fn scheme(&self) -> &'static str {
-        RTP_MUX_PROTOCOL
-    }
     fn block_name(&self) -> &'static str {
         RTP_MUX_BLOCK_NAME
     }
     fn parse(
         &self,
         block: serde_json::Value,
-        host_part: &str,
-        _raw_address: &str,
     ) -> Result<crate::route::ParsedHop, crate::route::HopConfigBuildError> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Seed {
+            address: String,
             header_key: String,
             payload_key: Option<String>,
             #[serde(default)]
@@ -417,7 +411,7 @@ impl crate::route::HopProtocolSpec for RtpMuxHopSpec {
             .map_err(|e| crate::route::HopConfigBuildError::InvalidAddress(e.to_string()))?;
         let auth = crate::route::build_auth::<serde_json::Error>(seed.header_key, seed.payload_key)
             .map_err(|e| crate::route::HopConfigBuildError::InvalidAddress(e.to_string()))?;
-        let address = parse_rtpmux_host(host_part, seed.ports, seed.zero_nonce_prefix)
+        let address = parse_rtpmux_host(&seed.address, seed.ports, seed.zero_nonce_prefix)
             .map_err(|e| crate::route::HopConfigBuildError::Protocol(e.to_string()))?;
         let stream_obfuscation = common::proxy_runtime::connect::stream::StreamObfuscation::new(
             Some(*auth.header_crypto.key()),
@@ -493,7 +487,7 @@ mod hop_tests {
     #[test]
     fn rtp_mux_hop_owns_its_ports_and_other_protocols_reject_them() {
         let hop = conn(
-            r#"{"address": "rtpmux://127.0.0.1", "rtp_mux": {"header_key": "aGVsbG8", "ports": {"interactive": 4500, "bulk": 123}}}"#,
+            r#"{"rtp_mux": {"address": "127.0.0.1","header_key": "aGVsbG8", "ports": {"interactive": 4500, "bulk": 123}}}"#,
         );
         assert_eq!(hop.address.address().port(), 4500);
         assert_eq!(hop.address.display(), "rtpmux://127.0.0.1:4500/123");
@@ -512,11 +506,11 @@ mod hop_tests {
     #[test]
     fn rtp_mux_hop_rejects_old_and_malformed_port_forms() {
         for bad in [
-            r#"{"address": "rtpmux://127.0.0.1:4500", "rtp_mux": {"header_key": "aGVsbG8", "ports": {"interactive": 4500, "bulk": 123}}}"#,
-            r#"{"address": "rtpmux://127.0.0.1", "rtp_mux": {"header_key": "aGVsbG8", "ports": {"interactive": 0, "bulk": 123}}}"#,
-            r#"{"address": "rtpmux://127.0.0.1", "rtp_mux": {"header_key": "aGVsbG8", "ports": {"interactive": 4500, "bulk": 4500}}}"#,
-            r#"{"address": "rtpmux://127.0.0.1", "rtp_mux": {"header_key": "aGVsbG8"}}"#,
-            r#"{"address": "rtpmux://127.0.0.1", "rtp_mux": {"header_key": "aGVsbG8", "ports": {"interactive": 4500, "bulk": 123}, "bulk_port": 123}}"#,
+            r#"{"rtp_mux": {"address": "rtpmux://127.0.0.1:4500","header_key": "aGVsbG8", "ports": {"interactive": 4500, "bulk": 123}}}"#,
+            r#"{"rtp_mux": {"address": "127.0.0.1","header_key": "aGVsbG8", "ports": {"interactive": 0, "bulk": 123}}}"#,
+            r#"{"rtp_mux": {"address": "127.0.0.1","header_key": "aGVsbG8", "ports": {"interactive": 4500, "bulk": 4500}}}"#,
+            r#"{"rtp_mux": {"address": "127.0.0.1","header_key": "aGVsbG8"}}"#,
+            r#"{"rtp_mux": {"address": "127.0.0.1","header_key": "aGVsbG8", "ports": {"interactive": 4500, "bulk": 123}, "bulk_port": 123}}"#,
         ] {
             assert!(serde_json::from_str::<HopConfig>(bad).is_err(), "{bad}");
         }
@@ -525,7 +519,7 @@ mod hop_tests {
     #[test]
     fn zero_nonce_prefix_is_opt_in_and_carried_in_the_route_params() {
         let default = conn(
-            r#"{"address": "rtpmux://127.0.0.1", "rtp_mux": {"header_key": "aGVsbG8", "ports": {"interactive": 4500, "bulk": 123}}}"#,
+            r#"{"rtp_mux": {"address": "127.0.0.1","header_key": "aGVsbG8", "ports": {"interactive": 4500, "bulk": 123}}}"#,
         );
         assert!(
             !decode_rtp_mux_dial_params(default.address.params())
@@ -533,7 +527,7 @@ mod hop_tests {
                 .1
         );
         let opted = conn(
-            r#"{"address": "rtpmux://127.0.0.1", "rtp_mux": {"header_key": "aGVsbG8", "ports": {"interactive": 4500, "bulk": 123}, "zero_nonce_prefix": true}}"#,
+            r#"{"rtp_mux": {"address": "127.0.0.1","header_key": "aGVsbG8", "ports": {"interactive": 4500, "bulk": 123}, "zero_nonce_prefix": true}}"#,
         );
         assert!(
             decode_rtp_mux_dial_params(opted.address.params())
@@ -550,10 +544,10 @@ mod hop_tests {
     #[test]
     fn host_only_forms_with_different_port_pairs_are_distinct_route_keys() {
         let first = conn(
-            r#"{"address": "rtpmux://127.0.0.1", "rtp_mux": {"header_key": "aGVsbG8", "ports": {"interactive": 4500, "bulk": 123}}}"#,
+            r#"{"rtp_mux": {"address": "127.0.0.1","header_key": "aGVsbG8", "ports": {"interactive": 4500, "bulk": 123}}}"#,
         );
         let second = conn(
-            r#"{"address": "rtpmux://127.0.0.1", "rtp_mux": {"header_key": "aGVsbG8", "ports": {"interactive": 4500, "bulk": 124}}}"#,
+            r#"{"rtp_mux": {"address": "127.0.0.1","header_key": "aGVsbG8", "ports": {"interactive": 4500, "bulk": 124}}}"#,
         );
         assert_ne!(first.address, second.address);
     }

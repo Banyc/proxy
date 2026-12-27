@@ -550,14 +550,33 @@ mod tests {
     }
 
     #[test]
+    fn old_top_level_endpoint_addresses_are_rejected_by_server_config() {
+        for bad in [
+            "[stream.upstream.hop]\naddress = \"tcp://127.0.0.1:1\"\ntcp = { header_key = \"aGVsbG8\" }\n",
+            "[udp.upstream.hop]\naddress = \"udp://127.0.0.1:1\"\nudp = { header_key = \"aGVsbG8\" }\n",
+            "[[proxy_server.tcp_server]]\nlisten_addr = \"127.0.0.1:1\"\ntcp = { header_key = \"aGVsbG8\" }\n",
+            "[[proxy_server.tcp_server]]\ntcp = { listen_addr = \"tcp://127.0.0.1:1\", header_key = \"aGVsbG8\" }\n",
+            "[[proxy_server.rtp_mux_server]]\nlisten_host = \"127.0.0.1\"\nrtp_mux = { header_key = \"aGVsbG8\", ports = { interactive = 4500, bulk = 123 } }\n",
+            "[[proxy_server.rtp_mux_server]]\nrtp_mux = { listen_host = \"rtpmux://127.0.0.1\", header_key = \"aGVsbG8\", ports = { interactive = 4500, bulk = 123 } }\n",
+            "[[reverse_tunnel.responder]]\nlisten_addr = \"tcp://127.0.0.1:1\"\ntcp = { header_key = \"aGVsbG8\" }\n",
+            "[[reverse_tunnel.initiator]]\nname = \"private-a\"\nresponder_addr = \"tcp://127.0.0.1:1\"\ntcp = { header_key = \"aGVsbG8\" }\n",
+        ] {
+            assert!(
+                toml::from_str::<ServerConfig>(bad).is_err(),
+                "old top-level endpoint address must be rejected: {bad}"
+            );
+        }
+    }
+
+    #[test]
     fn merging_config_files_rejects_a_duplicate_upstream_key() {
         // Two config files both defining `stream.upstream.a` must be rejected:
         // a later file may add keys, never silently override an earlier one.
         let first = server_config(
-            "[stream.upstream.a]\naddress = \"tcp://127.0.0.1:1\"\ntcp = { header_key = \"aGVsbG8\" }\n",
+            "[stream.upstream.a]\ntcp = { address = \"127.0.0.1:1\", header_key = \"aGVsbG8\" }\n",
         );
         let second = server_config(
-            "[stream.upstream.a]\naddress = \"tcp://127.0.0.1:2\"\ntcp = { header_key = \"aGVsbG8\" }\n",
+            "[stream.upstream.a]\ntcp = { address = \"127.0.0.1:2\", header_key = \"aGVsbG8\" }\n",
         );
         let err = first.merge(second).unwrap_err();
         assert!(format!("{err}").contains("Repeated key"), "{err}");
@@ -566,10 +585,10 @@ mod tests {
     #[test]
     fn merging_config_files_keeps_every_distinct_upstream_key() {
         let first = server_config(
-            "[stream.upstream.a]\naddress = \"tcp://127.0.0.1:1\"\ntcp = { header_key = \"aGVsbG8\" }\n",
+            "[stream.upstream.a]\ntcp = { address = \"127.0.0.1:1\", header_key = \"aGVsbG8\" }\n",
         );
         let second = server_config(
-            "[stream.upstream.b]\naddress = \"tcp://127.0.0.1:2\"\ntcp = { header_key = \"aGVsbG8\" }\n",
+            "[stream.upstream.b]\ntcp = { address = \"127.0.0.1:2\", header_key = \"aGVsbG8\" }\n",
         );
         let merged = first.merge(second).unwrap();
         assert!(merged.stream.upstream.contains_key("a"));
@@ -590,12 +609,10 @@ mod tests {
 v4 = "127.0.0.1"
 
 [stream.upstream.stream_a]
-address = "tcp://127.0.0.1:1"
-tcp = { header_key = "aGVsbG8" }
+tcp = { address = "127.0.0.1:1", header_key = "aGVsbG8" }
 
 [udp.upstream.udp_a]
-address = "udp://127.0.0.1:1"
-udp = { header_key = "aGVsbG8" }
+udp = { address = "127.0.0.1:1", header_key = "aGVsbG8" }
 
 [stream]
 pool = ["pool_a"]
@@ -606,13 +623,11 @@ destination = "tcp://127.0.0.1:9"
 conn_selector = "default"
 
 [[proxy_server.tcp_server]]
-listen_addr = "127.0.0.1:1"
 allow_loopback = true
-tcp = { header_key = "aGVsbG8" }
+tcp = { listen_addr = "127.0.0.1:1", header_key = "aGVsbG8" }
 
 [[reverse_tunnel.responder]]
-listen_addr = "tcp://127.0.0.1:1"
-tcp = { header_key = "aGVsbG8" }
+tcp = { listen_addr = "127.0.0.1:1", header_key = "aGVsbG8" }
 "#,
         );
         let second = server_config(
@@ -621,12 +636,10 @@ tcp = { header_key = "aGVsbG8" }
 v6 = "::1"
 
 [stream.upstream.stream_b]
-address = "tcp://127.0.0.1:2"
-tcp = { header_key = "aGVsbG8" }
+tcp = { address = "127.0.0.1:2", header_key = "aGVsbG8" }
 
 [udp.upstream.udp_b]
-address = "udp://127.0.0.1:2"
-udp = { header_key = "aGVsbG8" }
+udp = { address = "127.0.0.1:2", header_key = "aGVsbG8" }
 
 [stream]
 pool = ["pool_b"]
@@ -637,13 +650,11 @@ destination = "tcp://127.0.0.1:9"
 conn_selector = "default"
 
 [[proxy_server.tcp_server]]
-listen_addr = "127.0.0.1:2"
 allow_loopback = true
-tcp = { header_key = "aGVsbG8" }
+tcp = { listen_addr = "127.0.0.1:2", header_key = "aGVsbG8" }
 
 [[reverse_tunnel.responder]]
-listen_addr = "tcp://127.0.0.1:2"
-tcp = { header_key = "aGVsbG8" }
+tcp = { listen_addr = "127.0.0.1:2", header_key = "aGVsbG8" }
 "#,
         );
         let merged = first.merge(second).unwrap();

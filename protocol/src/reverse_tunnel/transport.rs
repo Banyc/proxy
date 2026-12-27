@@ -113,12 +113,10 @@ pub trait ReverseTunnelTransportSpec: Send + Sync {
     fn parse_initiator(
         &self,
         block: serde_json::Value,
-        host_part: &str,
     ) -> Result<Box<dyn ReverseTunnelInitiatorTransport>, BuildError>;
     fn parse_responder(
         &self,
         block: serde_json::Value,
-        host_part: &str,
     ) -> Result<Box<dyn ReverseTunnelResponderTransport>, BuildError>;
 }
 

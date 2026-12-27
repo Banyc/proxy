@@ -52,11 +52,11 @@ impl ReverseTunnelTransportSpec for ReverseTunnelTcpSpec {
     fn parse_initiator(
         &self,
         block: serde_json::Value,
-        host_part: &str,
     ) -> Result<Box<dyn ReverseTunnelInitiatorTransport>, BuildError> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Seed {
+            responder_addr: String,
             header_key: ConfigBuilder,
             payload_key: Option<ConfigBuilder>,
             #[serde(default)]
@@ -69,7 +69,7 @@ impl ReverseTunnelTransportSpec for ReverseTunnelTcpSpec {
                 "reverse tunnel tcp does not accept `zero_nonce_prefix`".into(),
             ));
         }
-        let responder_addr = parse_tcp_route(host_part)?;
+        let responder_addr = parse_tcp_route(&seed.responder_addr)?;
         Ok(Box::new(TcpReverseTunnelInitiatorTransport::new(
             responder_addr,
             seed.header_key,
@@ -79,11 +79,11 @@ impl ReverseTunnelTransportSpec for ReverseTunnelTcpSpec {
     fn parse_responder(
         &self,
         block: serde_json::Value,
-        host_part: &str,
     ) -> Result<Box<dyn ReverseTunnelResponderTransport>, BuildError> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Seed {
+            listen_addr: String,
             header_key: ConfigBuilder,
             #[serde(default)]
             zero_nonce_prefix: bool,
@@ -95,7 +95,7 @@ impl ReverseTunnelTransportSpec for ReverseTunnelTcpSpec {
                 "reverse tunnel tcp responder does not accept `zero_nonce_prefix`".into(),
             ));
         }
-        let listen_addr = parse_tcp_route(host_part)?;
+        let listen_addr = parse_tcp_route(&seed.listen_addr)?;
         Ok(Box::new(TcpReverseTunnelResponderTransport::new(
             listen_addr,
             seed.header_key,

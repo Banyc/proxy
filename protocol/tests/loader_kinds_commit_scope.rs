@@ -134,23 +134,20 @@ fn proxy_config(tcp: bool, tcp_mux: bool, udp: bool) -> ProxyServerConfig {
     let mut value = serde_json::json!({});
     if tcp {
         value["tcp_server"] = serde_json::json!([{
-            "listen_addr": "127.0.0.1:0",
             "allow_loopback": true,
-            "tcp": { "header_key": HEADER_KEY },
+            "tcp": { "listen_addr": "127.0.0.1:0", "header_key": HEADER_KEY },
         }]);
     }
     if tcp_mux {
         value["tcp_mux_server"] = serde_json::json!([{
-            "listen_addr": "127.0.0.1:0",
             "allow_loopback": true,
-            "tcp_mux": { "header_key": HEADER_KEY },
+            "tcp_mux": { "listen_addr": "127.0.0.1:0", "header_key": HEADER_KEY },
         }]);
     }
     if udp {
         value["udp_server"] = serde_json::json!([{
-            "listen_addr": "127.0.0.1:0",
             "allow_loopback": true,
-            "udp": { "header_key": HEADER_KEY },
+            "udp": { "listen_addr": "127.0.0.1:0", "header_key": HEADER_KEY },
         }]);
     }
     serde_json::from_value(value).expect("the scripted proxy-server config must deserialize")
@@ -171,15 +168,14 @@ fn reverse_tunnel_config(tcp_responder: bool, rtp_responder: bool) -> ReverseTun
     let mut responder = Vec::new();
     if tcp_responder {
         responder.push(serde_json::json!({
-            "listen_addr": "tcp://127.0.0.1:0",
-            "tcp": { "header_key": HEADER_KEY },
+            "tcp": { "listen_addr": "127.0.0.1:0", "header_key": HEADER_KEY },
         }));
     }
     if rtp_responder {
         let (interactive, bulk) = free_udp_port_pair();
         responder.push(serde_json::json!({
-            "listen_addr": "rtpmux://127.0.0.1",
             "rtp_mux": {
+                "listen_addr": "127.0.0.1",
                 "header_key": HEADER_KEY,
                 "ports": { "interactive": interactive, "bulk": bulk },
             },

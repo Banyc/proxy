@@ -102,23 +102,18 @@ pub fn parse_reverse_tunnel_addr(
 
 pub struct RevTunTcpHopSpec;
 impl crate::route::HopProtocolSpec for RevTunTcpHopSpec {
-    fn scheme(&self) -> &'static str {
-        REVERSE_TUNNEL_TCP_PROTOCOL
-    }
     fn block_name(&self) -> &'static str {
         REVERSE_TUNNEL_TCP_BLOCK
     }
     fn parse(
         &self,
         block: serde_json::Value,
-        host_part: &str,
-        _raw_address: &str,
     ) -> Result<crate::route::ParsedHop, crate::route::HopConfigBuildError> {
-        let seed: crate::route::HopAuthSeed = serde_json::from_value(block)
+        let seed: crate::route::PlainHopSeed = serde_json::from_value(block)
             .map_err(|e| crate::route::HopConfigBuildError::InvalidAddress(e.to_string()))?;
         let auth = crate::route::build_auth::<serde_json::Error>(seed.header_key, seed.payload_key)
             .map_err(|e| crate::route::HopConfigBuildError::InvalidAddress(e.to_string()))?;
-        let address = parse_reverse_tunnel_addr(REVERSE_TUNNEL_TCP_PROTOCOL, host_part)?;
+        let address = parse_reverse_tunnel_addr(REVERSE_TUNNEL_TCP_PROTOCOL, &seed.address)?;
         Ok(crate::route::ParsedHop {
             address,
             auth,
@@ -130,23 +125,18 @@ impl crate::route::HopProtocolSpec for RevTunTcpHopSpec {
 
 pub struct RevTunRtpHopSpec;
 impl crate::route::HopProtocolSpec for RevTunRtpHopSpec {
-    fn scheme(&self) -> &'static str {
-        REVERSE_TUNNEL_RTP_PROTOCOL
-    }
     fn block_name(&self) -> &'static str {
         REVERSE_TUNNEL_RTP_BLOCK
     }
     fn parse(
         &self,
         block: serde_json::Value,
-        host_part: &str,
-        _raw_address: &str,
     ) -> Result<crate::route::ParsedHop, crate::route::HopConfigBuildError> {
-        let seed: crate::route::HopAuthSeed = serde_json::from_value(block)
+        let seed: crate::route::PlainHopSeed = serde_json::from_value(block)
             .map_err(|e| crate::route::HopConfigBuildError::InvalidAddress(e.to_string()))?;
         let auth = crate::route::build_auth::<serde_json::Error>(seed.header_key, seed.payload_key)
             .map_err(|e| crate::route::HopConfigBuildError::InvalidAddress(e.to_string()))?;
-        let address = parse_reverse_tunnel_addr(REVERSE_TUNNEL_RTP_PROTOCOL, host_part)?;
+        let address = parse_reverse_tunnel_addr(REVERSE_TUNNEL_RTP_PROTOCOL, &seed.address)?;
         Ok(crate::route::ParsedHop {
             address,
             auth,
@@ -189,14 +179,14 @@ mod hop_tests {
     #[test]
     fn reverse_tunnel_hops_keep_their_virtual_name() {
         let hop: HopConfig = serde_json::from_str(
-            r#"{"address": "revtuntcp://private-a", "revtun_tcp": {"header_key": "aGVsbG8"}}"#,
+            r#"{"revtun_tcp": {"address": "private-a", "header_key": "aGVsbG8"}}"#,
         )
         .unwrap();
         assert_eq!(hop.address.reverse_tunnel_name(), Some("private-a"));
         assert_eq!(hop.address.protocol(), "revtuntcp");
         assert_eq!(hop.address.display(), "revtuntcp://private-a");
         assert!(serde_json::from_str::<HopConfig>(
-            r#"{"address": "revtuntcp://private-a", "revtun_tcp": {"header_key": "aGVsbG8", "zero_nonce_prefix": true}}"#
+            r#"{"revtun_tcp": {"address": "private-a", "header_key": "aGVsbG8", "zero_nonce_prefix": true}}"#
         )
         .is_err());
     }

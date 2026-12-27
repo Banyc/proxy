@@ -4,27 +4,27 @@
 # The map key is the conn's name: chains reference it by key, and logs print
 # the name instead of the raw address. An inline conn (inside a chain) may
 # carry an optional `name` field for the same log display.
-"tcp1" = { address = "tcp://proxy.example.org:80", tcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
-"mptcp1" = { address = "mptcp://proxy.example.org:81", mptcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
-"tcpmux1" = { address = "tcpmux://proxy.example.org:82", tcp_mux = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
-"kcp1" = { address = "kcp://proxy.example.org:80", kcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
-"rtp1" = { address = "rtp://proxy.example.org:81", rtp = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
-"rtpmux1" = { address = "rtpmux://proxy.example.org", rtp_mux = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk", ports = { interactive = 82, bulk = 83 } } }
+"tcp1" = { tcp = { address = "proxy.example.org:80", header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
+"mptcp1" = { mptcp = { address = "proxy.example.org:81", header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
+"tcpmux1" = { tcp_mux = { address = "proxy.example.org:82", header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
+"kcp1" = { kcp = { address = "proxy.example.org:80", header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
+"rtp1" = { rtp = { address = "proxy.example.org:81", header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
+"rtpmux1" = { rtp_mux = { address = "proxy.example.org", header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk", ports = { interactive = 82, bulk = 83 } } }
 
 # Reverse tunnels register on the public responder and become chain hops here.
 # The virtual scheme matches the tunnel's physical transport (see
 # [reverse_tunnel.*] below): revtuntcp://name <=> "tcp://…", revtunrtp://name <=> "rtpmux://…".
-"private-a" = { address = "revtuntcp://private-a", revtun_tcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
-"private-b" = { address = "revtunrtp://private-b", revtun_rtp = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
+"private-a" = { revtun_tcp = { address = "private-a", header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
+"private-b" = { revtun_rtp = { address = "private-b", header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
 
 [stream]
 pool = ["tcp1", "mptcp1"]
 
 [udp.upstream]
-"udp1" = { address = "udp://proxy.example.org:80", udp = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
+"udp1" = { udp = { address = "proxy.example.org:80", header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
 # The same tunnels carry UDP flows; each UDP access flow shares one framed mux substream.
-"private-a" = { address = "revtuntcp://private-a", revtun_tcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
-"private-b" = { address = "revtunrtp://private-b", revtun_rtp = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
+"private-a" = { revtun_tcp = { address = "private-a", header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
+"private-b" = { revtun_rtp = { address = "private-b", header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" } }
 
 [access_server.matcher]
 "localhost" = [
@@ -95,39 +95,33 @@ conn_selector = "default"    # Or, `conn_selector = { chains = ..., probe_rtt = 
 # speed_limit = 1024.0 # 1.0 KiB/s
 
 [[proxy_server.tcp_server]]
-listen_addr = "0.0.0.0:80"
-tcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk" }
-# tcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" }
+tcp = { listen_addr = "0.0.0.0:80", header_key = "cHJveHktZXhhbXBsZS1rZXk" }
+# tcp = { listen_addr = "0.0.0.0:80", header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" }
 # allow_loopback = false
 # speed_limit = 1024.0 # 1.0 KiB/s
 
 [[proxy_server.kcp_server]]
-listen_addr = "0.0.0.0:80"
-kcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk" }
+kcp = { listen_addr = "0.0.0.0:80", header_key = "cHJveHktZXhhbXBsZS1rZXk" }
 # allow_loopback = false
 # speed_limit = 1024.0 # 1.0 KiB/s
 
 [[proxy_server.mptcp_server]]
-listen_addr = "0.0.0.0:80"
-mptcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk" }
+mptcp = { listen_addr = "0.0.0.0:80", header_key = "cHJveHktZXhhbXBsZS1rZXk" }
 # allow_loopback = false
 # speed_limit = 1024.0 # 1.0 KiB/s
 
 [[proxy_server.rtp_server]]
-listen_addr = "0.0.0.0:80"
-rtp = { header_key = "cHJveHktZXhhbXBsZS1rZXk", zero_nonce_prefix = false }
+rtp = { listen_addr = "0.0.0.0:80", header_key = "cHJveHktZXhhbXBsZS1rZXk", zero_nonce_prefix = false }
 # allow_loopback = false
 # speed_limit = 1024.0 # 1.0 KiB/s
 
 [[proxy_server.rtp_mux_server]]
-listen_host = "0.0.0.0"
-rtp_mux = { header_key = "cHJveHktZXhhbXBsZS1rZXk", ports = { interactive = 4500, bulk = 123 } }
+rtp_mux = { listen_host = "0.0.0.0", header_key = "cHJveHktZXhhbXBsZS1rZXk", ports = { interactive = 4500, bulk = 123 } }
 # allow_loopback = false
 # speed_limit = 1024.0 # 1.0 KiB/s
 
 [[proxy_server.udp_server]]
-listen_addr = "0.0.0.0:80"
-udp = { header_key = "cHJveHktZXhhbXBsZS1rZXk" }
+udp = { listen_addr = "0.0.0.0:80", header_key = "cHJveHktZXhhbXBsZS1rZXk" }
 # allow_loopback = false
 # speed_limit = 1024.0 # 1.0 KiB/s
 
@@ -140,21 +134,17 @@ udp = { header_key = "cHJveHktZXhhbXBsZS1rZXk" }
 
 # Public side (this server) — one responder per transport, no name or destination:
 [[reverse_tunnel.responder]]
-listen_addr = "tcp://0.0.0.0:7000"
-tcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk" }
+tcp = { listen_addr = "0.0.0.0:7000", header_key = "cHJveHktZXhhbXBsZS1rZXk" }
 
 [[reverse_tunnel.responder]]
-listen_addr = "rtpmux://0.0.0.0"
-rtp_mux = { header_key = "cHJveHktZXhhbXBsZS1rZXk", zero_nonce_prefix = false, ports = { interactive = 7100, bulk = 7101 } }
+rtp_mux = { listen_addr = "0.0.0.0", header_key = "cHJveHktZXhhbXBsZS1rZXk", zero_nonce_prefix = false, ports = { interactive = 7100, bulk = 7101 } }
 
 # Private side (the machine behind NAT) — dials out to the responder above:
 [[reverse_tunnel.initiator]]
 name = "private-a"
-responder_addr = "tcp://proxy.example.org:7000"
 allow_loopback = false
-tcp = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" }
+tcp = { responder_addr = "proxy.example.org:7000", header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk" }
 
 [[reverse_tunnel.initiator]]
 name = "private-b"
-responder_addr = "rtpmux://proxy.example.org"
-rtp_mux = { header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk", zero_nonce_prefix = false, ports = { interactive = 7100, bulk = 7101 } }
+rtp_mux = { responder_addr = "proxy.example.org", header_key = "cHJveHktZXhhbXBsZS1rZXk", payload_key = "cHJveHktZXhhbXBsZS1rZXk", zero_nonce_prefix = false, ports = { interactive = 7100, bulk = 7101 } }

@@ -1,6 +1,7 @@
-use std::{collections::HashMap, fmt, str::FromStr, sync::Arc};
+use std::{collections::HashMap, fmt, sync::Arc};
 
 use common::{
+    addr::InternetAddr,
     proxy_runtime::{addr::RouteAddr, connect::stream::StreamObfuscation},
     route::RouteHop,
 };
@@ -11,14 +12,8 @@ use thiserror::Error;
 /// A protocol-owned hop parser. Each protocol module implements this next to
 /// its own config schema, address parsing, and dial-parameter codec.
 pub trait HopProtocolSpec: Send + Sync {
-    fn scheme(&self) -> &'static str;
     fn block_name(&self) -> &'static str;
-    fn parse(
-        &self,
-        block: serde_json::Value,
-        host_part: &str,
-        raw_address: &str,
-    ) -> Result<ParsedHop, HopConfigBuildError>;
+    fn parse(&self, block: serde_json::Value) -> Result<ParsedHop, HopConfigBuildError>;
 }
 
 pub struct ParsedHop {
@@ -106,11 +101,12 @@ impl fmt::Display for HopConfig {
     }
 }
 
-/// Shared auth-block seed used by the simple transports. Protocol modules
-/// deserialize their own block into this shape and build their own variant.
+/// Shared seed for the simple transports: the protocol block owns the
+/// endpoint address and its auth keys.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct HopAuthSeed {
+pub struct PlainHopSeed {
+    pub address: String,
     pub header_key: String,
     pub payload_key: Option<String>,
 }
@@ -135,7 +131,6 @@ pub fn build_auth<E: serde::de::Error>(
 struct HopConfigSeed {
     #[serde(default)]
     name: Option<Arc<str>>,
-    address: String,
     #[serde(flatten)]
     blocks: HashMap<String, serde_json::Value>,
 }
@@ -152,11 +147,11 @@ static PROTOCOL_SPECS: &[&dyn HopProtocolSpec] = &[
     &crate::reverse_tunnel::RevTunRtpHopSpec,
 ];
 
-fn spec_for_scheme(scheme: &str) -> Option<&'static dyn HopProtocolSpec> {
+fn spec_for_block(block: &str) -> Option<&'static dyn HopProtocolSpec> {
     PROTOCOL_SPECS
         .iter()
         .copied()
-        .find(|spec| spec.scheme() == scheme)
+        .find(|spec| spec.block_name() == block)
 }
 
 impl<'de> Deserialize<'de> for HopConfig {
@@ -165,18 +160,9 @@ impl<'de> Deserialize<'de> for HopConfig {
         D: serde::Deserializer<'de>,
     {
         let seed = HopConfigSeed::deserialize(deserializer)?;
-        let raw_address = seed.address.clone();
-        let (scheme, host_part) = raw_address.split_once("://").ok_or_else(|| {
-            D::Error::custom(HopConfigBuildError::InvalidAddress(format!(
-                "{raw_address} (missing scheme)"
-            )))
-        })?;
-        let spec = spec_for_scheme(scheme).ok_or_else(|| {
-            D::Error::custom(HopConfigBuildError::UnsupportedProtocol(scheme.into()))
-        })?;
         if seed.blocks.len() != 1 {
             return Err(D::Error::custom(format!(
-                "hop address `{raw_address}` requires exactly one protocol block, found {}",
+                "hop requires exactly one protocol block, found {}",
                 if seed.blocks.is_empty() {
                     "none".to_string()
                 } else {
@@ -185,16 +171,10 @@ impl<'de> Deserialize<'de> for HopConfig {
             )));
         }
         let (found, block) = seed.blocks.into_iter().next().unwrap();
-        if found != spec.block_name() {
-            return Err(D::Error::custom(HopConfigBuildError::MisplacedBlock {
-                protocol: Arc::from(scheme),
-                found,
-                expected: spec.block_name(),
-            }));
-        }
-        let parsed = spec
-            .parse(block, host_part, &raw_address)
-            .map_err(D::Error::custom)?;
+        let spec = spec_for_block(&found).ok_or_else(|| {
+            D::Error::custom(HopConfigBuildError::UnsupportedProtocol(Arc::from(found)))
+        })?;
+        let parsed = spec.parse(block).map_err(D::Error::custom)?;
         Ok(HopConfig {
             name: seed.name,
             address: parsed.address,
@@ -204,10 +184,30 @@ impl<'de> Deserialize<'de> for HopConfig {
     }
 }
 
-/// Parse a plain `scheme://host:port` address for the simple transports.
-pub fn parse_plain_address(raw_address: &str) -> Result<RouteAddr, HopConfigBuildError> {
-    RouteAddr::from_str(raw_address)
-        .map_err(|_| HopConfigBuildError::InvalidAddress(raw_address.to_string()))
+/// Parse a protocol-local `host:port` address for the simple transports.
+/// The protocol block key already identifies the protocol, so a scheme
+/// inside the block-local address is rejected.
+pub fn deserialize_plain_listen_addr<'de, D>(deserializer: D) -> Result<Arc<str>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let addr = Arc::<str>::deserialize(deserializer)?;
+    if addr.contains("://") {
+        return Err(serde::de::Error::custom(format!(
+            "listener address `{addr}` must not include a scheme"
+        )));
+    }
+    Ok(addr)
+}
+
+pub fn parse_plain_address(
+    protocol: &'static str,
+    raw_address: &str,
+) -> Result<RouteAddr, HopConfigBuildError> {
+    let address: InternetAddr = raw_address
+        .parse()
+        .map_err(|_| HopConfigBuildError::InvalidAddress(raw_address.to_string()))?;
+    Ok(RouteAddr::from_parts(protocol, address))
 }
 
 #[derive(Debug, Error)]
@@ -222,12 +222,6 @@ pub enum HopConfigBuildError {
     MisplacedOption {
         protocol: Arc<str>,
         option: &'static str,
-    },
-    #[error("hop address uses protocol `{protocol}`; expected block `{expected}`, found `{found}`")]
-    MisplacedBlock {
-        protocol: Arc<str>,
-        found: String,
-        expected: &'static str,
     },
     #[error("{0}")]
     Protocol(String),
@@ -253,14 +247,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unknown_protocols_missing_blocks_and_mismatched_blocks_are_rejected() {
+    fn old_top_level_addresses_and_bad_block_shapes_are_rejected() {
         assert!(
             serde_json::from_str::<HopConfig>(
-                r#"{"address": "nope://127.0.0.1:1", "nope": {"header_key": "aGVsbG8"}}"#
+                r#"{"address": "tcp://127.0.0.1:1", "tcp": {"header_key": "aGVsbG8"}}"#
             )
             .is_err()
         );
-        assert!(serde_json::from_str::<HopConfig>(r#"{"address": "tcp://127.0.0.1:1"}"#).is_err());
         assert!(
             serde_json::from_str::<HopConfig>(
                 r#"{"address": "tcp://127.0.0.1:1", "udp": {"header_key": "aGVsbG8"}}"#
@@ -269,15 +262,34 @@ mod tests {
         );
         assert!(
             serde_json::from_str::<HopConfig>(
-                r#"{"address": "tcp://127.0.0.1:1", "header_key": "aGVsbG8"}"#
+                r#"{"tcp": {"address": "127.0.0.1:1", "header_key": "aGVsbG8"}, "udp": {"address": "127.0.0.1:1", "header_key": "aGVsbG8"}}"#
             )
             .is_err()
         );
         assert!(
             serde_json::from_str::<HopConfig>(
-                r#"{"address": "127.0.0.1:1", "udp": {"header_key": "aGVsbG8"}}"#
+                r#"{"nope": {"address": "127.0.0.1:1", "header_key": "aGVsbG8"}}"#
             )
             .is_err()
         );
+        assert!(
+            serde_json::from_str::<HopConfig>(
+                r#"{"tcp": {"address": "tcp://127.0.0.1:1", "header_key": "aGVsbG8"}}"#
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn hop_block_owns_its_address_and_keys() {
+        let hop: HopConfig =
+            serde_json::from_str(r#"{"tcp": {"address": "127.0.0.1:1", "header_key": "aGVsbG8"}}"#)
+                .unwrap();
+        assert_eq!(hop.address.protocol(), "tcp");
+        assert_eq!(hop.address.display(), "tcp://127.0.0.1:1");
+        assert!(serde_json::from_str::<HopConfig>(
+            r#"{"tcp": {"address": "127.0.0.1:1", "header_key": "aGVsbG8", "ports": {"interactive": 1, "bulk": 2}}}"#
+        )
+        .is_err());
     }
 }

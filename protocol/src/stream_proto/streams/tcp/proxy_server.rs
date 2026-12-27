@@ -56,13 +56,14 @@ impl StreamConnect for TcpConnector {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TcpListenerProtocolConfig {
+    #[serde(deserialize_with = "crate::route::deserialize_plain_listen_addr")]
+    pub listen_addr: Arc<str>,
     pub header_key: tokio_chacha20::config::ConfigBuilder,
     pub payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
 }
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TcpProxyServerConfig {
-    pub listen_addr: Arc<str>,
     #[serde(default)]
     pub allow_loopback: bool,
     #[serde(default)]
@@ -71,17 +72,17 @@ pub struct TcpProxyServerConfig {
 }
 impl TcpProxyServerConfig {
     pub fn into_builder(self, stream_context: StreamRuntime) -> TcpProxyServerBuilder {
-        let listen_addr = Arc::clone(&self.listen_addr);
+        let listen_addr = Arc::clone(&self.tcp.listen_addr);
         let inner = StreamProxyConnHandlerBuilder::from_parts(
             self.tcp.header_key,
             self.tcp.payload_key,
             self.allow_loopback,
             self.speed_limit,
             stream_context,
-            listen_addr,
+            listen_addr.clone(),
         );
         TcpProxyServerBuilder {
-            listen_addr: self.listen_addr,
+            listen_addr: listen_addr.clone(),
             inner,
         }
     }
@@ -275,13 +276,13 @@ mod config_tests {
     #[test]
     fn tcp_listener_config_rejects_rtp_options_and_flat_keys() {
         let valid = serde_json::from_str::<TcpProxyServerConfig>(
-            r#"{ "listen_addr": "127.0.0.1:7000", "tcp": { "header_key": "aGVsbG8" } }"#,
+            r#"{ "tcp": { "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8" } }"#,
         )
         .unwrap();
         assert!(!valid.allow_loopback);
         assert!(
             serde_json::from_str::<TcpProxyServerConfig>(
-                r#"{ "listen_addr": "127.0.0.1:7000", "tcp": { "header_key": "aGVsbG8", "zero_nonce_prefix": true } }"#
+                r#"{ "tcp": { "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8", "zero_nonce_prefix": true } }"#
             )
             .is_err(),
             "tcp must reject the rtp/rtp_mux nonce option"

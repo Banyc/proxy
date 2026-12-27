@@ -1063,54 +1063,57 @@ remain unchanged.
 
 ## Protocol-owned configuration blocks
 
-Configuration is split by protocol, clean-break: a protocol block carries its
-own key material and options, and unrelated protocols reject those keys at
-deserialization.
+Configuration is split by protocol, clean-break: the protocol block key is the
+sole protocol selector and the block owns its complete endpoint, keys, and
+options. Unrelated protocols reject foreign keys at deserialization.
 
 - `ConnectorConfig` keeps only shared `bind`; no protocol-specific connector
   settings exist. Every connector receives only `ConnectorBindReader`.
-- `HopConfig` is `name` + `address` + one `HopProtocolConfig` variant chosen
-  by the address scheme (`udp`, `tcp`, `tcp_mux`, `kcp`, `mptcp`, `rtp`,
-  `rtp_mux`, `revtun_tcp`, `revtun_rtp`). Each variant owns its
-  `HopAuthConfig` (`header_key`/`payload_key`); only `rtp` and `rtp_mux` carry
-  `zero_nonce_prefix`, and only `rtp_mux` carries `bulk_port` for a
-  non-adjacent remote bulk destination. A missing, mismatched, or old flat key
-  block is a deserialization error.
+- A hop in `[stream.upstream]` / `[udp.upstream]` is one block keyed by the
+  protocol (`udp`, `tcp`, `tcp_mux`, `kcp`, `mptcp`, `rtp`, `rtp_mux`,
+  `revtun_tcp`, `revtun_rtp`). The block owns `address` in protocol-local
+  form with no scheme, plus `header_key`/`payload_key` and protocol options.
+  Only `rtp` and `rtp_mux` carry `zero_nonce_prefix`, and only `rtp_mux`
+  carries explicit `ports = { interactive, bulk }`. Top-level `address` and
+  scheme-prefixed block-local addresses are deserialization errors.
 - Every stream/UDP proxy listener config owns a protocol block holding its
-  keys and protocol fields (`rtp_mux.bulk_port`, `rtp_mux.zero_nonce_prefix`,
-  `rtp.zero_nonce_prefix`); shared `listen_addr`, `allow_loopback` and
-  `speed_limit` stay on the listener. Reverse-tunnel configs use matching
-  `tcp`/`rtp_mux` blocks, with `zero_nonce_prefix` and `bulk_port` only on
-  `rtp_mux`.
+  listen field and protocol options: `listen_addr` for connection-oriented and
+  UDP protocols, host-only `listen_host` plus `ports` for `rtp_mux`. Shared
+  `allow_loopback` and `speed_limit` stay on the listener. Reverse-tunnel
+  responder/initiator blocks own `listen_addr`/`responder_addr` respectively,
+  with no scheme and with `rtp_mux` using host-only addresses plus explicit
+  `ports`.
 
-The default-tier tests pinning this are in `common::connect`, `common::route::hop_config`,
-`stream_proto::streams::{rtp,rtp_mux,tcp::proxy_server,tcp_mux}`,
-`udp_proto::proxy_server`, `reverse_tunnel::tests`,
-`server::tests::checked_in_example_config_parses_with_protocol_blocks`, and
+The default-tier tests pinning this are in `protocol::route`,
+`stream_proto::streams::{rtp,rtp_mux,tcp,tcp_mux,kcp,mptcp}`,
+`udp_proto::{mod,proxy_server}`, `reverse_tunnel::tests`,
+`server::tests` (`checked_in_example_config_parses_with_protocol_blocks` and
+`old_top_level_endpoint_addresses_are_rejected_by_server_config`), and
 `protocol/tests/loader_kinds_commit_scope`. No tri-mandate bound is touched.
 
 ## Explicit rtp_mux ports and protocol-local hop behavior
 
 `rtp_mux` no longer allocates an adjacent interactive/bulk pair by default and
 no longer accepts ports inside its address. Every rtp_mux hop, listener, and
-reverse-tunnel endpoint uses a host-only `rtpmux://host` address and an
-explicit `ports = { interactive, bulk }` block; both ports are non-zero and
-differ. The two ports are part of the route identity: `RouteAddr` carries
-protocol-owned opaque `RouteAddrParams`, and the rtp_mux codec encodes both
-ports (plus `zero_nonce_prefix`) there, so two host-only configurations with
-different port pairs are distinct pool keys, listener identities, and
-reverse-tunnel responder keys.
+reverse-tunnel endpoint uses a host-only block-local address and an explicit
+`ports = { interactive, bulk }` block; both ports are non-zero and differ.
+The two ports are part of the route identity: `RouteAddr` carries
+protocol-owned opaque `RouteAddrParams`/display (`rtpmux://host:interactive/bulk`),
+and the rtp_mux codec encodes both ports (plus `zero_nonce_prefix`) there, so
+two host-only configurations with different port pairs are distinct pool
+keys, listener identities, and reverse-tunnel responder keys.
 
 The protocol boundary is local: `common` owns only the opaque `RouteAddr`
 identity, `RouteAddrParams`, `StreamObfuscation` (key + opaque params), the
 `RouteHop` trait, and generic routing/pool plumbing. Each protocol module owns
 its hop parser (`HopProtocolSpec`), address display, dial-parameter codec, and
 stream obfuscation construction; `protocol::route` is only the generic
-container and spec table. `HopConfig` deserialization flattens the protocol block and dispatches by
-scheme to the owning module, and `HopConfig` carries only generic fields
-(`address`, `auth`, `stream_obfuscation`); there is no central protocol enum
-and no protocol-specific error variant. No protocol-specific parsing,
-parameter, or error logic lives in `common` or in a central match.
+container and spec table. `HopConfig` deserialization flattens one protocol
+block and dispatches by block name to the owning module, and `HopConfig`
+carries only generic fields (`address`, `auth`, `stream_obfuscation`); there
+is no central protocol enum and no protocol-specific error variant. No
+protocol-specific parsing, parameter, or error logic lives in `common` or in
+a central match.
 
 Default-tier tests pinning this:
 
@@ -1120,7 +1123,8 @@ Default-tier tests pinning this:
 - `stream_proto::streams::rtp_mux::hop_tests::host_only_forms_with_different_port_pairs_are_distinct_route_keys`
 - `stream_proto::streams::rtp::hop_tests::zero_nonce_prefix_is_opt_in_and_carried_in_the_route_params`
 - `reverse_tunnel::hop_tests::reverse_tunnel_hops_keep_their_virtual_name`
-- `route::tests::unknown_protocols_missing_blocks_and_mismatched_blocks_are_rejected`
+- `route::tests::old_top_level_addresses_and_bad_block_shapes_are_rejected`
+- `route::tests::hop_block_owns_its_address_and_keys`
 - `tests::stream::tests::rtp_mux_listener_and_hop_use_their_own_non_adjacent_bulk_port`
 - `reverse_tunnel::tests::reverse_tunnel_ports_are_explicit_and_host_only`
 

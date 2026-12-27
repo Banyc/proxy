@@ -14,13 +14,14 @@ use thiserror::Error;
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UdpListenerProtocolConfig {
+    #[serde(deserialize_with = "crate::route::deserialize_plain_listen_addr")]
+    pub listen_addr: Arc<str>,
     pub header_key: tokio_chacha20::config::ConfigBuilder,
     pub payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
 }
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UdpProxyServerConfig {
-    pub listen_addr: Arc<str>,
     #[serde(default)]
     pub allow_loopback: bool,
     /// Per-listener egress speed limit in bytes/s. `None` (the default) means
@@ -42,7 +43,7 @@ impl loading::Build for UdpProxyServerBuilder {
     type Err = UdpProxyServerBuildError;
 
     async fn build_server(self) -> Result<Self::Server, Self::Err> {
-        let listen_addr = Arc::clone(&self.config.listen_addr);
+        let listen_addr = Arc::clone(&self.config.udp.listen_addr);
         let udp_proxy = self.build_conn_handler()?;
         let server = udp_proxy.build(listen_addr.as_ref()).await?;
         Ok(server)
@@ -103,10 +104,10 @@ mod tests {
     fn a_bad_payload_key_is_not_reported_as_a_bad_header_key() {
         let builder = UdpProxyServerBuilder {
             config: UdpProxyServerConfig {
-                listen_addr: "127.0.0.1:0".into(),
                 allow_loopback: false,
                 speed_limit: None,
                 udp: UdpListenerProtocolConfig {
+                    listen_addr: "127.0.0.1:0".into(),
                     header_key: tokio_chacha20::config::ConfigBuilder("aGVsbG8".to_owned()),
                     payload_key: Some(tokio_chacha20::config::ConfigBuilder(
                         "c2VjcmV0LXByb3h5LWtleQ!!".to_owned(),
@@ -149,7 +150,7 @@ mod config_tests {
     #[test]
     fn udp_listener_config_is_protocol_owned_and_rejects_flat_keys() {
         let valid = serde_json::from_str::<UdpProxyServerConfig>(
-            r#"{ "listen_addr": "127.0.0.1:7000", "udp": { "header_key": "aGVsbG8" } }"#,
+            r#"{ "udp": { "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8" } }"#,
         )
         .unwrap();
         assert!(!valid.allow_loopback);
@@ -162,7 +163,7 @@ mod config_tests {
         );
         assert!(
             serde_json::from_str::<UdpProxyServerConfig>(
-                r#"{ "listen_addr": "127.0.0.1:7000", "udp": { "header_key": "aGVsbG8", "zero_nonce_prefix": true } }"#
+                r#"{ "udp": { "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8", "zero_nonce_prefix": true } }"#
             )
             .is_err(),
             "udp must reject the rtp/rtp_mux nonce option"
@@ -172,6 +173,6 @@ mod config_tests {
 
 impl loading::ReloadIdentity for UdpProxyServerBuilder {
     fn reload_identity(&self) -> Arc<str> {
-        self.config.listen_addr.clone()
+        self.config.udp.listen_addr.clone()
     }
 }

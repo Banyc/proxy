@@ -7,23 +7,18 @@ pub mod proxy_server;
 
 pub struct TcpHopSpec;
 impl crate::route::HopProtocolSpec for TcpHopSpec {
-    fn scheme(&self) -> &'static str {
-        TCP_PROTOCOL
-    }
     fn block_name(&self) -> &'static str {
         TCP_BLOCK_NAME
     }
     fn parse(
         &self,
         block: serde_json::Value,
-        _host_part: &str,
-        raw_address: &str,
     ) -> Result<crate::route::ParsedHop, crate::route::HopConfigBuildError> {
-        let seed: crate::route::HopAuthSeed = serde_json::from_value(block)
+        let seed: crate::route::PlainHopSeed = serde_json::from_value(block)
             .map_err(|e| crate::route::HopConfigBuildError::InvalidAddress(e.to_string()))?;
         let auth = crate::route::build_auth::<serde_json::Error>(seed.header_key, seed.payload_key)
             .map_err(|e| crate::route::HopConfigBuildError::InvalidAddress(e.to_string()))?;
-        let address = crate::route::parse_plain_address(raw_address)?;
+        let address = crate::route::parse_plain_address(TCP_PROTOCOL, &seed.address)?;
         Ok(crate::route::ParsedHop {
             address,
             auth,

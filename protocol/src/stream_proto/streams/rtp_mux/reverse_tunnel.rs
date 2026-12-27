@@ -41,11 +41,11 @@ impl ReverseTunnelTransportSpec for ReverseTunnelRtpMuxSpec {
     fn parse_initiator(
         &self,
         block: serde_json::Value,
-        host_part: &str,
     ) -> Result<Box<dyn ReverseTunnelInitiatorTransport>, BuildError> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Seed {
+            responder_addr: String,
             header_key: ConfigBuilder,
             payload_key: Option<ConfigBuilder>,
             #[serde(default)]
@@ -54,8 +54,9 @@ impl ReverseTunnelTransportSpec for ReverseTunnelRtpMuxSpec {
         }
         let seed: Seed =
             serde_json::from_value(block).map_err(|error| BuildError::Config(error.to_string()))?;
-        let responder_addr = parse_rtpmux_host(host_part, seed.ports, seed.zero_nonce_prefix)
-            .map_err(|error| BuildError::Config(error.to_string()))?;
+        let responder_addr =
+            parse_rtpmux_host(&seed.responder_addr, seed.ports, seed.zero_nonce_prefix)
+                .map_err(|error| BuildError::Config(error.to_string()))?;
         Ok(Box::new(RtpMuxReverseTunnelInitiatorTransport::new(
             responder_addr,
             seed.header_key,
@@ -67,11 +68,11 @@ impl ReverseTunnelTransportSpec for ReverseTunnelRtpMuxSpec {
     fn parse_responder(
         &self,
         block: serde_json::Value,
-        host_part: &str,
     ) -> Result<Box<dyn ReverseTunnelResponderTransport>, BuildError> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Seed {
+            listen_addr: String,
             header_key: ConfigBuilder,
             #[serde(default)]
             zero_nonce_prefix: bool,
@@ -79,7 +80,7 @@ impl ReverseTunnelTransportSpec for ReverseTunnelRtpMuxSpec {
         }
         let seed: Seed =
             serde_json::from_value(block).map_err(|error| BuildError::Config(error.to_string()))?;
-        let listen_addr = parse_rtpmux_host(host_part, seed.ports, seed.zero_nonce_prefix)
+        let listen_addr = parse_rtpmux_host(&seed.listen_addr, seed.ports, seed.zero_nonce_prefix)
             .map_err(|error| BuildError::Config(error.to_string()))?;
         Ok(Box::new(RtpMuxReverseTunnelResponderTransport::new(
             listen_addr,

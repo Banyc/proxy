@@ -61,7 +61,6 @@ pub struct ReverseTunnelResponderConfig {
 #[derive(Deserialize)]
 struct InitiatorSeed {
     name: Arc<str>,
-    responder_addr: String,
     #[serde(default)]
     allow_loopback: bool,
     #[serde(flatten)]
@@ -70,7 +69,6 @@ struct InitiatorSeed {
 
 #[derive(Deserialize)]
 struct ResponderSeed {
-    listen_addr: String,
     #[serde(flatten)]
     blocks: HashMap<String, serde_json::Value>,
 }
@@ -80,29 +78,22 @@ static TRANSPORT_SPECS: &[&dyn ReverseTunnelTransportSpec] = &[
     &crate::stream_proto::streams::rtp_mux::reverse_tunnel::ReverseTunnelRtpMuxSpec,
 ];
 
-fn transport_spec_for_scheme(scheme: &str) -> Option<&'static dyn ReverseTunnelTransportSpec> {
+pub(crate) fn transport_spec_for_block(
+    block: &str,
+) -> Option<&'static dyn ReverseTunnelTransportSpec> {
     TRANSPORT_SPECS
         .iter()
         .copied()
-        .find(|spec| spec.physical_protocol() == scheme)
-}
-
-#[cfg(test)]
-pub(crate) fn transport_spec_for_address(
-    addr: &common::proxy_runtime::addr::RouteAddr,
-) -> Result<&'static dyn ReverseTunnelTransportSpec, BuildError> {
-    transport_spec_for_scheme(addr.protocol())
-        .ok_or_else(|| BuildError::UnsupportedPhysicalTransport(Arc::from(addr.protocol())))
+        .find(|spec| spec.block_name() == block)
 }
 
 fn single_block(
     blocks: &mut HashMap<String, serde_json::Value>,
-    raw_address: &str,
     role: &str,
 ) -> Result<(String, serde_json::Value), String> {
     if blocks.len() != 1 {
         return Err(format!(
-            "reverse tunnel {role} `{raw_address}` requires exactly one protocol block, found {}",
+            "reverse tunnel {role} requires exactly one protocol block, found {}",
             if blocks.is_empty() {
                 "none".to_string()
             } else {
@@ -119,25 +110,12 @@ impl<'de> Deserialize<'de> for ReverseTunnelInitiatorConfig {
         D: serde::Deserializer<'de>,
     {
         let mut seed = InitiatorSeed::deserialize(deserializer)?;
-        let raw = seed.responder_addr.clone();
-        let (scheme, host) = raw.split_once("://").ok_or_else(|| {
-            D::Error::custom(BuildError::UnsupportedPhysicalTransport(raw.clone().into()))
-        })?;
-        let spec = transport_spec_for_scheme(scheme).ok_or_else(|| {
-            D::Error::custom(BuildError::UnsupportedPhysicalTransport(scheme.into()))
-        })?;
         let (found, block) =
-            single_block(&mut seed.blocks, &raw, "initiator").map_err(D::Error::custom)?;
-        if found != spec.block_name() {
-            return Err(D::Error::custom(format!(
-                "reverse tunnel initiator `{}` address uses `{scheme}`; expected block `{}`",
-                seed.name,
-                spec.block_name()
-            )));
-        }
-        let protocol = spec
-            .parse_initiator(block, host)
-            .map_err(D::Error::custom)?;
+            single_block(&mut seed.blocks, "initiator").map_err(D::Error::custom)?;
+        let spec = transport_spec_for_block(&found).ok_or_else(|| {
+            D::Error::custom(BuildError::UnsupportedPhysicalTransport(Arc::from(found)))
+        })?;
+        let protocol = spec.parse_initiator(block).map_err(D::Error::custom)?;
         Ok(ReverseTunnelInitiatorConfig {
             name: seed.name,
             allow_loopback: seed.allow_loopback,
@@ -152,24 +130,12 @@ impl<'de> Deserialize<'de> for ReverseTunnelResponderConfig {
         D: serde::Deserializer<'de>,
     {
         let mut seed = ResponderSeed::deserialize(deserializer)?;
-        let raw = seed.listen_addr.clone();
-        let (scheme, host) = raw.split_once("://").ok_or_else(|| {
-            D::Error::custom(BuildError::UnsupportedPhysicalTransport(raw.clone().into()))
-        })?;
-        let spec = transport_spec_for_scheme(scheme).ok_or_else(|| {
-            D::Error::custom(BuildError::UnsupportedPhysicalTransport(scheme.into()))
-        })?;
         let (found, block) =
-            single_block(&mut seed.blocks, &raw, "responder").map_err(D::Error::custom)?;
-        if found != spec.block_name() {
-            return Err(D::Error::custom(format!(
-                "reverse tunnel responder `{raw}` address uses `{scheme}`; expected block `{}`",
-                spec.block_name()
-            )));
-        }
-        let protocol = spec
-            .parse_responder(block, host)
-            .map_err(D::Error::custom)?;
+            single_block(&mut seed.blocks, "responder").map_err(D::Error::custom)?;
+        let spec = transport_spec_for_block(&found).ok_or_else(|| {
+            D::Error::custom(BuildError::UnsupportedPhysicalTransport(Arc::from(found)))
+        })?;
+        let protocol = spec.parse_responder(block).map_err(D::Error::custom)?;
         Ok(ReverseTunnelResponderConfig { protocol })
     }
 }
@@ -178,7 +144,7 @@ impl<'de> Deserialize<'de> for ReverseTunnelResponderConfig {
 pub enum BuildError {
     #[error("invalid reverse tunnel name")]
     InvalidName,
-    #[error("unsupported reverse tunnel transport `{0}`")]
+    #[error("unsupported reverse tunnel transport block `{0}`")]
     UnsupportedPhysicalTransport(Arc<str>),
     #[error("header crypto: {0}")]
     HeaderCrypto(String),

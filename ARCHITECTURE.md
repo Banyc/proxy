@@ -11,14 +11,14 @@ Each protocol module owns its own facts and behavior:
 
 | boundary | owner | shared contract |
 | --- | --- | --- |
-| Hop config parsing | each protocol module (`HopProtocolSpec`) | `protocol::route::{HopConfig, HopProtocolSpec}` with flattened protocol block dispatch |
+| Hop config parsing | each protocol module (`HopProtocolSpec`) | `protocol::route::{HopConfig, HopProtocolSpec}`; block key selects protocol and owns the scheme-free endpoint address |
 | Route identity | `common::proxy_runtime::addr` | opaque `RouteAddr`, `RouteAddrParams`, `RouteAddrKind`; protocol-owned tag/params |
 | Stream connector registration | each stream protocol module | `STREAM_PROTOS` rows carry module-owned names and connector builders |
 | Reverse-tunnel physical transport | transport adapter in the owning transport module | `reverse_tunnel::transport` traits for endpoint config, initiator session, responder server |
 | Mux UDP flow handling | `udp_proto` adapter | `mux::MuxUdpFlowHandler` trait; shared mux never names the UDP handler |
 | Plain TCP ingress / TCP destination route | `protocol::transport::tcp` | shared raw-TCP listener, stream wrapper, `TCP_PROTOCOL` constant, route constructor |
 | Stream protocol registry | `protocol::stream_proto::protos` | registration table over module-owned protocol descriptors |
-| Server config composition | `protocol::proxy_server`, `protocol::access_server` | per-listener configs own their protocol block; composition only prepares/commits loaders |
+| Server config composition | `protocol::proxy_server`, `protocol::access_server` | per-listener configs own their protocol block (including its listen field); composition only prepares/commits loaders |
 
 ## Lifetime and ownership scopes
 

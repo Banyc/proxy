@@ -294,13 +294,14 @@ impl StreamConnect for TcpMuxConnector {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TcpMuxListenerProtocolConfig {
+    #[serde(deserialize_with = "crate::route::deserialize_plain_listen_addr")]
+    pub listen_addr: Arc<str>,
     pub header_key: tokio_chacha20::config::ConfigBuilder,
     pub payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
 }
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TcpMuxProxyServerConfig {
-    pub listen_addr: Arc<str>,
     #[serde(default)]
     pub allow_loopback: bool,
     #[serde(default)]
@@ -309,17 +310,17 @@ pub struct TcpMuxProxyServerConfig {
 }
 impl TcpMuxProxyServerConfig {
     pub fn into_builder(self, runtime: Runtime) -> TcpMuxProxyServerBuilder {
-        let listen_addr = Arc::clone(&self.listen_addr);
+        let listen_addr = Arc::clone(&self.tcp_mux.listen_addr);
         let inner = StreamProxyConnHandlerBuilder::from_parts(
             self.tcp_mux.header_key,
             self.tcp_mux.payload_key,
             self.allow_loopback,
             self.speed_limit,
             runtime.stream,
-            listen_addr,
+            listen_addr.clone(),
         );
         TcpMuxProxyServerBuilder {
-            listen_addr: self.listen_addr,
+            listen_addr: listen_addr.clone(),
             inner,
             udp_context: runtime.udp,
         }
@@ -414,13 +415,13 @@ mod config_tests {
     #[test]
     fn tcp_mux_listener_config_rejects_rtp_options_and_flat_keys() {
         let valid = serde_json::from_str::<TcpMuxProxyServerConfig>(
-            r#"{ "listen_addr": "127.0.0.1:7000", "tcp_mux": { "header_key": "aGVsbG8" } }"#,
+            r#"{ "tcp_mux": { "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8" } }"#,
         )
         .unwrap();
         assert!(!valid.allow_loopback);
         assert!(
             serde_json::from_str::<TcpMuxProxyServerConfig>(
-                r#"{ "listen_addr": "127.0.0.1:7000", "tcp_mux": { "header_key": "aGVsbG8", "zero_nonce_prefix": true } }"#
+                r#"{ "tcp_mux": { "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8", "zero_nonce_prefix": true } }"#
             )
             .is_err(),
             "tcp_mux must reject the rtp/rtp_mux nonce option"
@@ -443,23 +444,18 @@ impl loading::ReloadIdentity for TcpMuxProxyServerBuilder {
 
 pub struct TcpMuxHopSpec;
 impl crate::route::HopProtocolSpec for TcpMuxHopSpec {
-    fn scheme(&self) -> &'static str {
-        TCP_MUX_PROTOCOL
-    }
     fn block_name(&self) -> &'static str {
         TCP_MUX_BLOCK_NAME
     }
     fn parse(
         &self,
         block: serde_json::Value,
-        _host_part: &str,
-        raw_address: &str,
     ) -> Result<crate::route::ParsedHop, crate::route::HopConfigBuildError> {
-        let seed: crate::route::HopAuthSeed = serde_json::from_value(block)
+        let seed: crate::route::PlainHopSeed = serde_json::from_value(block)
             .map_err(|e| crate::route::HopConfigBuildError::InvalidAddress(e.to_string()))?;
         let auth = crate::route::build_auth::<serde_json::Error>(seed.header_key, seed.payload_key)
             .map_err(|e| crate::route::HopConfigBuildError::InvalidAddress(e.to_string()))?;
-        let address = crate::route::parse_plain_address(raw_address)?;
+        let address = crate::route::parse_plain_address(TCP_MUX_PROTOCOL, &seed.address)?;
         Ok(crate::route::ParsedHop {
             address,
             auth,

@@ -202,13 +202,14 @@ const MAX_SESSION_STREAMS: usize = 4;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MptcpListenerProtocolConfig {
+    #[serde(deserialize_with = "crate::route::deserialize_plain_listen_addr")]
+    pub listen_addr: Arc<str>,
     pub header_key: tokio_chacha20::config::ConfigBuilder,
     pub payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
 }
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MptcpProxyServerConfig {
-    pub listen_addr: Arc<str>,
     #[serde(default)]
     pub allow_loopback: bool,
     #[serde(default)]
@@ -217,17 +218,17 @@ pub struct MptcpProxyServerConfig {
 }
 impl MptcpProxyServerConfig {
     pub fn into_builder(self, stream_context: StreamRuntime) -> MptcpProxyServerBuilder {
-        let listen_addr = Arc::clone(&self.listen_addr);
+        let listen_addr = Arc::clone(&self.mptcp.listen_addr);
         let inner = StreamProxyConnHandlerBuilder::from_parts(
             self.mptcp.header_key,
             self.mptcp.payload_key,
             self.allow_loopback,
             self.speed_limit,
             stream_context,
-            listen_addr,
+            listen_addr.clone(),
         );
         MptcpProxyServerBuilder {
-            listen_addr: self.listen_addr,
+            listen_addr: listen_addr.clone(),
             inner,
         }
     }
@@ -286,23 +287,18 @@ impl loading::ReloadIdentity for MptcpProxyServerBuilder {
 
 pub struct MptcpHopSpec;
 impl crate::route::HopProtocolSpec for MptcpHopSpec {
-    fn scheme(&self) -> &'static str {
-        MPTCP_PROTOCOL
-    }
     fn block_name(&self) -> &'static str {
         MPTCP_BLOCK_NAME
     }
     fn parse(
         &self,
         block: serde_json::Value,
-        _host_part: &str,
-        raw_address: &str,
     ) -> Result<crate::route::ParsedHop, crate::route::HopConfigBuildError> {
-        let seed: crate::route::HopAuthSeed = serde_json::from_value(block)
+        let seed: crate::route::PlainHopSeed = serde_json::from_value(block)
             .map_err(|e| crate::route::HopConfigBuildError::InvalidAddress(e.to_string()))?;
         let auth = crate::route::build_auth::<serde_json::Error>(seed.header_key, seed.payload_key)
             .map_err(|e| crate::route::HopConfigBuildError::InvalidAddress(e.to_string()))?;
-        let address = crate::route::parse_plain_address(raw_address)?;
+        let address = crate::route::parse_plain_address(MPTCP_PROTOCOL, &seed.address)?;
         Ok(crate::route::ParsedHop {
             address,
             auth,

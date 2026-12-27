@@ -228,6 +228,8 @@ impl AsyncWrite for AddressedRtpStream {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RtpListenerProtocolConfig {
+    #[serde(deserialize_with = "crate::route::deserialize_plain_listen_addr")]
+    pub listen_addr: Arc<str>,
     pub header_key: tokio_chacha20::config::ConfigBuilder,
     pub payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
     #[serde(default)]
@@ -236,7 +238,6 @@ pub struct RtpListenerProtocolConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RtpProxyServerConfig {
-    pub listen_addr: Arc<str>,
     #[serde(default)]
     pub allow_loopback: bool,
     #[serde(default)]
@@ -245,7 +246,7 @@ pub struct RtpProxyServerConfig {
 }
 impl RtpProxyServerConfig {
     pub fn into_builder(self, stream_context: StreamRuntime) -> RtpProxyServerBuilder {
-        let listen_addr = Arc::clone(&self.listen_addr);
+        let listen_addr = Arc::clone(&self.rtp.listen_addr);
         let zero_nonce_prefix = self.rtp.zero_nonce_prefix;
         let inner = StreamProxyConnHandlerBuilder::from_parts(
             self.rtp.header_key,
@@ -253,10 +254,10 @@ impl RtpProxyServerConfig {
             self.allow_loopback,
             self.speed_limit,
             stream_context,
-            listen_addr,
+            listen_addr.clone(),
         );
         RtpProxyServerBuilder {
-            listen_addr: self.listen_addr,
+            listen_addr: listen_addr.clone(),
             inner,
             zero_nonce_prefix,
         }
@@ -333,7 +334,7 @@ mod tests {
     #[test]
     fn listener_config_is_protocol_owned_and_rejects_flat_keys_and_tcp_options() {
         let valid = serde_json::from_str::<RtpProxyServerConfig>(
-            r#"{ "listen_addr": "127.0.0.1:7000", "rtp": { "header_key": "aGVsbG8", "zero_nonce_prefix": true } }"#,
+            r#"{ "rtp": { "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8", "zero_nonce_prefix": true } }"#,
         )
         .unwrap();
         assert!(valid.rtp.zero_nonce_prefix);
@@ -343,7 +344,7 @@ mod tests {
         );
         assert!(old_flat.is_err(), "flat listener keys must be rejected");
         let wrong_option = serde_json::from_str::<RtpProxyServerConfig>(
-            r#"{ "listen_addr": "127.0.0.1:7000", "rtp": { "header_key": "aGVsbG8", "bulk_listen_addr": "0.0.0.0:123" } }"#,
+            r#"{ "rtp": { "listen_addr": "127.0.0.1:7000", "header_key": "aGVsbG8", "bulk_listen_addr": "0.0.0.0:123" } }"#,
         );
         assert!(
             wrong_option.is_err(),
@@ -367,21 +368,17 @@ pub fn decode_rtp_dial_params(params: &RouteAddrParams) -> bool {
 
 pub struct RtpHopSpec;
 impl crate::route::HopProtocolSpec for RtpHopSpec {
-    fn scheme(&self) -> &'static str {
-        RTP_PROTOCOL
-    }
     fn block_name(&self) -> &'static str {
         RTP_BLOCK_NAME
     }
     fn parse(
         &self,
         block: serde_json::Value,
-        _host_part: &str,
-        raw_address: &str,
     ) -> Result<crate::route::ParsedHop, crate::route::HopConfigBuildError> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Seed {
+            address: String,
             header_key: String,
             payload_key: Option<String>,
             #[serde(default)]
@@ -391,7 +388,7 @@ impl crate::route::HopProtocolSpec for RtpHopSpec {
             .map_err(|e| crate::route::HopConfigBuildError::InvalidAddress(e.to_string()))?;
         let auth = crate::route::build_auth::<serde_json::Error>(seed.header_key, seed.payload_key)
             .map_err(|e| crate::route::HopConfigBuildError::InvalidAddress(e.to_string()))?;
-        let parsed = crate::route::parse_plain_address(raw_address)?;
+        let parsed = crate::route::parse_plain_address(RTP_PROTOCOL, &seed.address)?;
         let address = RouteAddr::new(
             RTP_PROTOCOL,
             parsed.address().clone(),
@@ -449,12 +446,12 @@ mod hop_tests {
     #[test]
     fn zero_nonce_prefix_is_opt_in_and_carried_in_the_route_params() {
         let default: HopConfig = serde_json::from_str(
-            r#"{"address": "rtp://127.0.0.1:4500", "rtp": {"header_key": "aGVsbG8"}}"#,
+            r#"{"rtp": {"address": "127.0.0.1:4500", "header_key": "aGVsbG8"}}"#,
         )
         .unwrap();
         assert!(!decode_rtp_dial_params(default.address.params()));
         let opted: HopConfig = serde_json::from_str(
-            r#"{"address": "rtp://127.0.0.1:4500", "rtp": {"header_key": "aGVsbG8", "zero_nonce_prefix": true}}"#,
+            r#"{"rtp": {"address": "127.0.0.1:4500", "header_key": "aGVsbG8", "zero_nonce_prefix": true}}"#,
         )
         .unwrap();
         assert!(decode_rtp_dial_params(opted.address.params()));
@@ -462,9 +459,16 @@ mod hop_tests {
             &opted.stream_obfuscation().route_params
         ));
         assert!(serde_json::from_str::<HopConfig>(
-            r#"{"address": "tcp://127.0.0.1:1", "tcp": {"header_key": "aGVsbG8", "zero_nonce_prefix": true}}"#
+            r#"{"tcp": {"address": "127.0.0.1:1", "header_key": "aGVsbG8", "zero_nonce_prefix": true}}"#
         )
         .is_err());
+        assert!(
+            serde_json::from_str::<HopConfig>(
+                r#"{"address": "rtp://127.0.0.1:4500", "rtp": {"header_key": "aGVsbG8"}}"#
+            )
+            .is_err(),
+            "old top-level hop address must be rejected"
+        );
     }
 }
 
