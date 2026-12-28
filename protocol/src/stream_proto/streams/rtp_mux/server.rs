@@ -15,6 +15,15 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::stream_proto::streams::mux::{MuxProxyConnHandler, SocketAddrPair, dispatch_mux_flow};
 
+impl From<::rtp_mux::SocketAddrPair> for SocketAddrPair {
+    fn from(value: ::rtp_mux::SocketAddrPair) -> Self {
+        Self {
+            local_addr: value.local_addr,
+            peer_addr: value.peer_addr,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct RtpMuxServer<ConnHandler> {
     inner: ::rtp_mux::RtpMuxServer,

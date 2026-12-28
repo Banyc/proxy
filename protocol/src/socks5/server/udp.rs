@@ -219,3 +219,22 @@ impl loading::ReloadIdentity for Socks5ServerUdpAccessServerBuilder {
         self.listen_addr.clone()
     }
 }
+
+impl crate::access_server::AccessServerConfigKind for Socks5ServerUdpAccessServerConfig {
+    type ConnHandler = Socks5ServerUdpAccessConnHandler;
+    type Server = UdpServer<Socks5ServerUdpAccessConnHandler>;
+    type Builder = Socks5ServerUdpAccessServerBuilder;
+    fn into_builder(
+        self,
+        context: &crate::access_server::AccessPrepareContext<'_>,
+        probes: &mut ProbeFutures,
+    ) -> Result<Self::Builder, common::error::AnyError> {
+        Ok(Socks5ServerUdpAccessServerConfig::into_builder(
+            self,
+            context.udp_conn_selector,
+            &context.udp_registries,
+            context.runtime.udp.clone(),
+            probes,
+        )?)
+    }
+}

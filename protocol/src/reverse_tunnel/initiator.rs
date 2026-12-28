@@ -249,8 +249,8 @@ impl common::stream_runtime::StreamServerHandleConn for TunnelMuxFlowHandler {
     }
 }
 impl MuxProxyConnHandler for TunnelMuxFlowHandler {
-    fn udp_flow_handler(&self) -> Option<&dyn MuxUdpFlowHandler> {
-        Some(self.udp.as_ref())
+    fn udp_flow_handler(&self) -> &dyn MuxUdpFlowHandler {
+        self.udp.as_ref()
     }
 }
 

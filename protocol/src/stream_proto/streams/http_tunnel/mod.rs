@@ -353,6 +353,25 @@ impl loading::ReloadIdentity for HttpAccessServerBuilder {
         self.listen_addr.clone()
     }
 }
+impl crate::access_server::AccessServerConfigKind for HttpAccessServerConfig {
+    type ConnHandler = HttpAccessConnHandler;
+    type Server = crate::transport::tcp::TcpServer<HttpAccessConnHandler>;
+    type Builder = HttpAccessServerBuilder;
+    fn into_builder(
+        self,
+        context: &crate::access_server::AccessPrepareContext<'_>,
+        probes: &mut ProbeFutures,
+    ) -> Result<Self::Builder, common::error::AnyError> {
+        Ok(HttpAccessServerConfig::into_builder(
+            self,
+            context.stream_route_tables,
+            &context.stream_registries,
+            context.runtime.stream.clone(),
+            probes,
+        )?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

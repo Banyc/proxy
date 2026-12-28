@@ -740,7 +740,7 @@ mod tests {
         );
         let handler = MuxProxyHandler {
             stream: stream_proxy,
-            udp: Some(Box::new(udp_proxy)),
+            udp: Box::new(udp_proxy),
         };
         let session_spawner = runtime.session_spawner.clone();
         let (set_conn_handler_tx, set_conn_handler_rx) = loading::replace_conn_handler_channel();

@@ -17,7 +17,7 @@ use common::{
             },
         },
         connect::stream::StreamConnect,
-        context::StreamRuntime,
+        context::{Runtime, StreamRuntime},
     },
     session::SessionSpawner,
     stream_runtime::IoConnection,
@@ -128,6 +128,19 @@ pub async fn build_tcp_proxy_server(
         .map_err(ListenerBindError)?;
     let server = TcpServer::new(listener, stream_proxy, session_spawner);
     Ok(server)
+}
+
+impl crate::proxy_server::ProxyServerConfigKind for TcpProxyServerConfig {
+    type ConnHandler = StreamProxyConnHandler;
+    type Server = TcpServer<StreamProxyConnHandler>;
+    type Builder = TcpProxyServerBuilder;
+    fn into_builder(
+        self,
+        context: &Runtime,
+        _cc_link: Option<rtp::cc::CcSignalHub>,
+    ) -> Self::Builder {
+        TcpProxyServerConfig::into_builder(self, context.stream.clone())
+    }
 }
 
 #[cfg(test)]

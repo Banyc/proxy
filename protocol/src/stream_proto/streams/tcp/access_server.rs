@@ -193,6 +193,25 @@ impl loading::ReloadIdentity for TcpAccessServerBuilder {
         self.listen_addr.clone()
     }
 }
+impl crate::access_server::AccessServerConfigKind for TcpAccessServerConfig {
+    type ConnHandler = TcpAccessConnHandler;
+    type Server = TcpServer<TcpAccessConnHandler>;
+    type Builder = TcpAccessServerBuilder;
+    fn into_builder(
+        self,
+        context: &crate::access_server::AccessPrepareContext<'_>,
+        probes: &mut ProbeFutures,
+    ) -> Result<Self::Builder, common::error::AnyError> {
+        Ok(TcpAccessServerConfig::into_builder(
+            self,
+            context.stream_conn_selector,
+            &context.stream_registries,
+            context.runtime.stream.clone(),
+            probes,
+        )?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

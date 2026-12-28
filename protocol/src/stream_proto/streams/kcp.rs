@@ -27,7 +27,7 @@ use common::{
             },
         },
         connect::stream::StreamConnect,
-        context::StreamRuntime,
+        context::{Runtime, StreamRuntime},
     },
     session::{SessionSpawner, log_rejection},
     stream_runtime::{HasIoAddr, IoConnection, OwnedIoStream, StreamServerHandleConn},
@@ -363,6 +363,19 @@ pub const STREAM_SPEC: crate::stream_proto::protos::StreamProtocolSpec =
         name: KCP_PROTOCOL,
         build: build_connector,
     };
+impl crate::proxy_server::ProxyServerConfigKind for KcpProxyServerConfig {
+    type ConnHandler = StreamProxyConnHandler;
+    type Server = KcpServer<StreamProxyConnHandler>;
+    type Builder = KcpProxyServerBuilder;
+    fn into_builder(
+        self,
+        context: &Runtime,
+        _cc_link: Option<rtp::cc::CcSignalHub>,
+    ) -> Self::Builder {
+        KcpProxyServerConfig::into_builder(self, context.stream.clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

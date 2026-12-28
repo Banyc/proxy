@@ -26,7 +26,7 @@ use common::{
             },
         },
         connect::stream::StreamConnect,
-        context::StreamRuntime,
+        context::{Runtime, StreamRuntime},
     },
     session::{SessionSpawner, log_rejection},
     stream_runtime::{HasIoAddr, IoConnection, OwnedIoStream, StreamServerHandleConn},
@@ -325,6 +325,19 @@ pub async fn build_rtp_proxy_server(
     .map_err(ListenerBindError)?;
     let server = RtpServer::new(listener, stream_proxy, fec, session_spawner);
     Ok(server)
+}
+
+impl crate::proxy_server::ProxyServerConfigKind for RtpProxyServerConfig {
+    type ConnHandler = StreamProxyConnHandler;
+    type Server = RtpServer<StreamProxyConnHandler>;
+    type Builder = RtpProxyServerBuilder;
+    fn into_builder(
+        self,
+        context: &Runtime,
+        _cc_link: Option<rtp::cc::CcSignalHub>,
+    ) -> Self::Builder {
+        RtpProxyServerConfig::into_builder(self, context.stream.clone())
+    }
 }
 
 #[cfg(test)]

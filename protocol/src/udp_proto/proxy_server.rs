@@ -4,7 +4,7 @@ use common::{
     loading,
     proxy_runtime::{
         conn_handler::{ListenerBindError, SpeedLimit, udp::UdpProxyConnHandler},
-        context::UdpRuntime,
+        context::{Runtime, UdpRuntime},
     },
     udp_runtime::server::UdpServer,
 };
@@ -90,6 +90,22 @@ pub enum UdpProxyBuildError {
     #[error("Speed limit: {0}")]
     SpeedLimit(String),
 }
+impl crate::proxy_server::ProxyServerConfigKind for UdpProxyServerConfig {
+    type ConnHandler = UdpProxyConnHandler;
+    type Server = UdpServer<UdpProxyConnHandler>;
+    type Builder = UdpProxyServerBuilder;
+    fn into_builder(
+        self,
+        context: &Runtime,
+        _cc_link: Option<rtp::cc::CcSignalHub>,
+    ) -> Self::Builder {
+        UdpProxyServerBuilder {
+            config: self,
+            udp_context: context.udp.clone(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

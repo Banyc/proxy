@@ -59,6 +59,21 @@ mod tests {
 
     use crate::{STRESS_CHAINS, STRESS_PARALLEL, STRESS_SERIAL, scope::TestRuntimeScope};
 
+    #[derive(Debug)]
+    struct NoopMuxUdpFlowHandler;
+    static NOOP_MUX_UDP_FLOW_HANDLER: NoopMuxUdpFlowHandler = NoopMuxUdpFlowHandler;
+    #[async_trait::async_trait]
+    impl MuxUdpFlowHandler for NoopMuxUdpFlowHandler {
+        async fn handle_udp_flow(
+            &self,
+            _reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+            _writer: Box<dyn tokio::io::AsyncWrite + Unpin + Send>,
+            _addr: protocol::stream_proto::streams::mux::SocketAddrPair,
+        ) -> common::error::AnyResult {
+            Ok(())
+        }
+    }
+
     #[derive(Debug, Clone, Copy)]
     enum ConcreteStreamType {
         Tcp,
@@ -206,7 +221,7 @@ mod tests {
                     addr.as_ref(),
                     MuxProxyHandler {
                         stream: proxy,
-                        udp: None,
+                        udp: Box::new(NoopMuxUdpFlowHandler),
                     },
                     session_spawner.clone(),
                 )
@@ -272,7 +287,7 @@ mod tests {
                     false,
                     MuxProxyHandler {
                         stream: proxy,
-                        udp: None,
+                        udp: Box::new(NoopMuxUdpFlowHandler),
                     },
                     session_spawner.clone(),
                     None,
@@ -420,7 +435,7 @@ mod tests {
             false,
             MuxProxyHandler {
                 stream: proxy,
-                udp: None,
+                udp: Box::new(NoopMuxUdpFlowHandler),
             },
             session_spawner,
             None,
@@ -1337,8 +1352,8 @@ mod tests {
         }
     }
     impl MuxProxyConnHandler for EchoCountingHandler {
-        fn udp_flow_handler(&self) -> Option<&dyn MuxUdpFlowHandler> {
-            None
+        fn udp_flow_handler(&self) -> &dyn MuxUdpFlowHandler {
+            &NOOP_MUX_UDP_FLOW_HANDLER
         }
     }
 
@@ -1384,8 +1399,8 @@ mod tests {
         }
     }
     impl MuxProxyConnHandler for BlobEchoHandler {
-        fn udp_flow_handler(&self) -> Option<&dyn MuxUdpFlowHandler> {
-            None
+        fn udp_flow_handler(&self) -> &dyn MuxUdpFlowHandler {
+            &NOOP_MUX_UDP_FLOW_HANDLER
         }
     }
 

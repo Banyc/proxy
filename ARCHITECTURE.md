@@ -15,10 +15,12 @@ Each protocol module owns its own facts and behavior:
 | Route identity | `common::proxy_runtime::addr` | opaque `RouteAddr`, `RouteAddrParams`, `RouteAddrKind`; protocol-owned tag/params |
 | Stream connector registration | each stream protocol module | `STREAM_PROTOS` rows carry module-owned names and connector builders |
 | Reverse-tunnel physical transport | transport adapter in the owning transport module | `reverse_tunnel::transport` traits for endpoint config, initiator session, responder server |
-| Mux UDP flow handling | `udp_proto` adapter | `mux::MuxUdpFlowHandler` trait; shared mux never names the UDP handler |
+| Mux UDP flow handling | `udp_proto` adapter | `mux::MuxUdpFlowHandler` trait; shared mux has no concrete `rtp_mux` dependency and requires a non-optional UDP flow handler |
 | Plain TCP ingress / TCP destination route | `protocol::transport::tcp` | shared raw-TCP listener, stream wrapper, `TCP_PROTOCOL` constant, route constructor |
 | Stream protocol registry | `protocol::stream_proto::protos` | registration table over module-owned protocol descriptors |
-| Server config composition | `protocol::proxy_server`, `protocol::access_server` | per-listener configs own their protocol block (including its listen field); composition only prepares/commits loaders |
+| Server config composition | each protocol config type | `ProxyServerConfigKind`/`AccessServerConfigKind` registration rows; configs own listen schema, validation, builder and preparation; central files only compose loaders |
+| Generic UDP datagram transport | `common::udp_runtime`, `common::proxy_runtime::*udp*` | accepted shared datagram contract (lossy, truncatable, limited-size packets, analogous to raw IP); not protocol-specific proxy behavior |
+| Generic hop errors | `protocol::route` | generic error enum only; protocol option errors live in the owning module (`RtpMuxHopBuildError`) |
 
 ## Lifetime and ownership scopes
 

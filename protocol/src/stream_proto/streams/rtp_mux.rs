@@ -153,10 +153,7 @@ impl loading::Build for RtpMuxProxyServerBuilder {
             self.inner.allow_loopback,
         )
         .map_err(RtpMuxProxyServerBuildError::Udp)?;
-        Ok(MuxProxyHandler {
-            stream,
-            udp: Some(udp),
-        })
+        Ok(MuxProxyHandler { stream, udp })
     }
 }
 #[derive(Debug, Error)]
@@ -206,6 +203,19 @@ pub async fn build_rtp_mux_proxy_server(
     .await
     .map_err(ListenerBindError)?;
     Ok(RtpMuxServer::from_core(server, handler, session_spawner))
+}
+
+impl crate::proxy_server::ProxyServerConfigKind for RtpMuxProxyServerConfig {
+    type ConnHandler = MuxProxyHandler;
+    type Server = RtpMuxServer<MuxProxyHandler>;
+    type Builder = RtpMuxProxyServerBuilder;
+    fn into_builder(
+        self,
+        context: &Runtime,
+        cc_link: Option<rtp::cc::CcSignalHub>,
+    ) -> Self::Builder {
+        RtpMuxProxyServerConfig::into_builder(self, context.clone(), cc_link)
+    }
 }
 
 #[cfg(test)]
@@ -359,6 +369,8 @@ pub enum RtpMuxHopBuildError {
         address_port: u16,
         interactive_port: u16,
     },
+    #[error("protocol `{protocol}` does not accept `ports`")]
+    UnexpectedProtocol { protocol: Arc<str> },
 }
 
 pub fn parse_rtpmux_host(
@@ -431,21 +443,17 @@ pub fn hop_config(
     header_crypto: tokio_chacha20::config::Config,
     payload_crypto: Option<tokio_chacha20::config::Config>,
     ports: RtpMuxPorts,
-) -> Result<crate::route::HopConfig, crate::route::HopConfigBuildError> {
+) -> Result<crate::route::HopConfig, RtpMuxHopBuildError> {
     if address.protocol() != RTP_MUX_PROTOCOL {
-        return Err(crate::route::HopConfigBuildError::MisplacedOption {
+        return Err(RtpMuxHopBuildError::UnexpectedProtocol {
             protocol: Arc::from(address.protocol()),
-            option: "ports",
         });
     }
     if address.address().port() != ports.interactive_port() {
-        return Err(crate::route::HopConfigBuildError::Protocol(
-            RtpMuxHopBuildError::InteractivePortMismatch {
-                address_port: address.address().port(),
-                interactive_port: ports.interactive_port(),
-            }
-            .to_string(),
-        ));
+        return Err(RtpMuxHopBuildError::InteractivePortMismatch {
+            address_port: address.address().port(),
+            interactive_port: ports.interactive_port(),
+        });
     }
     let auth = crate::route::HopAuthConfig {
         header_crypto,
@@ -550,5 +558,26 @@ mod hop_tests {
             r#"{"rtp_mux": {"address": "127.0.0.1","header_key": "aGVsbG8", "ports": {"interactive": 4500, "bulk": 124}}}"#,
         );
         assert_ne!(first.address, second.address);
+    }
+
+    #[test]
+    fn hop_config_returns_owning_module_error_for_a_foreign_address() {
+        let crypto = tokio_chacha20::config::Config::new([0x11; 32].into());
+        let address = RouteAddr::from_parts(
+            crate::transport::tcp::TCP_PROTOCOL,
+            InternetAddr::from_host_and_port("127.0.0.1", 1).unwrap(),
+        );
+        let err = hop_config(
+            None,
+            address,
+            crypto,
+            None,
+            RtpMuxPorts::new(4500, 123).unwrap(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, RtpMuxHopBuildError::UnexpectedProtocol { .. }),
+            "{err:?}"
+        );
     }
 }

@@ -536,3 +536,22 @@ impl loading::ReloadIdentity for Socks5ServerTcpAccessServerBuilder {
         self.listen_addr.clone()
     }
 }
+
+impl crate::access_server::AccessServerConfigKind for Socks5ServerTcpAccessServerConfig {
+    type ConnHandler = Socks5ServerTcpAccessConnHandler;
+    type Server = TcpServer<Socks5ServerTcpAccessConnHandler>;
+    type Builder = Socks5ServerTcpAccessServerBuilder;
+    fn into_builder(
+        self,
+        context: &crate::access_server::AccessPrepareContext<'_>,
+        probes: &mut ProbeFutures,
+    ) -> Result<Self::Builder, common::error::AnyError> {
+        Ok(Socks5ServerTcpAccessServerConfig::into_builder(
+            self,
+            context.stream_route_tables,
+            &context.stream_registries,
+            context.runtime.stream.clone(),
+            probes,
+        )?)
+    }
+}

@@ -33,6 +33,13 @@ Config fields are owned by the protocol that consumes them; no protocol accepts 
 - Reverse-tunnel `responder` and `initiator` entries likewise carry `tcp` or `rtp_mux` blocks. The responder block owns `listen_addr` (host-only for `rtp_mux`, with explicit `ports`); the initiator block owns `responder_addr`; both block-local addresses carry no scheme.
 - Protocol-owned hop parsing, dial-parameter encoding, and address display live in each protocol module under `protocol/src`; `common` carries only the opaque `RouteAddr` identity, `RouteAddrParams`, and the generic `RouteHop` trait. Old top-level `address` / `listen_addr` / `listen_host` / `responder_addr` fields, schemes inside block-local addresses, and the old flat keys (`header_key`/`payload_key` on the hop or listener, `rtp_mux_bulk_port`, `bulk_port`, `bulk_listen_addr`, `[connector.rtp_mux]`, or ports inside an address) are rejected. See `server/config.toml` for examples.
 
+## Locality boundaries
+
+- **Generic UDP datagram transport stays in `common`.** `common/src/udp_runtime`, `common/src/proxy_runtime/connect/udp.rs`, the UDP connection/route-header/client/relay modules, and their metrics/logs are the shared datagram contract: UDP is a lossy, truncatable, limited-size packet transport, the same boundary as raw IP packets. They are not a protocol-specific violation.
+- **Shared mux is transport-agnostic.** `protocol/src/stream_proto/streams/mux.rs` defines the common flow-kind framing and dispatch, has no concrete `rtp_mux` type dependency or conversion (the `rtp_mux` address conversion lives in `streams/rtp_mux/server.rs`), and requires a real `MuxUdpFlowHandler` on `MuxProxyHandler`/`MuxProxyConnHandler` rather than an optional capability selector.
+- **Composition is a registration table over module-owned kinds.** `protocol/src/proxy_server.rs` and `protocol/src/access_server.rs` contain `ProxyServerConfigKind`/`AccessServerConfigKind` rows; each protocol config owns its listen schema, validation, builder, and preparation. Dead protocol-specific schema such as `access_server.udp.route_table` is rejected by the owning UDP access config, not by generic access-server validation.
+- **Generic route errors stay generic.** Protocol-specific option errors (for example `rtp_mux`'s port option checks) are returned by the owning protocol module's error type, not by `protocol::route::HopConfigBuildError`.
+
 ## Lifetime and ownership scopes
 
 A *scope* is a lifetime boundary owned by one runtime resource; it is not a

@@ -2427,6 +2427,7 @@ name = "tests"
 version = "0.1.0"
 dependencies = [
  "ae",
+ "async-trait",
  "bytes",
  "common",
  "protocol",

@@ -218,11 +218,6 @@ pub enum HopConfigBuildError {
     PayloadCrypto(String),
     #[error("unsupported hop protocol `{0}`")]
     UnsupportedProtocol(Arc<str>),
-    #[error("protocol `{protocol}` does not accept `{option}`")]
-    MisplacedOption {
-        protocol: Arc<str>,
-        option: &'static str,
-    },
     #[error("{0}")]
     Protocol(String),
     #[error("invalid hop address `{0}`")]

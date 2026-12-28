@@ -4,7 +4,8 @@ use crate::route::{Registries, RouteSelector, RouteSelectorBuilder};
 use async_speed_limit::Limiter;
 use common::{
     addr::{InternetAddr, InternetAddrStr},
-    config::SharableConfig,
+    config::{Merge, SharableConfig, merge_map},
+    error::AnyError,
     loading,
     proxy_runtime::{
         client::{self, udp::UdpProxyClient},
@@ -23,6 +24,25 @@ use thiserror::Error;
 use tokio::net::{ToSocketAddrs, UdpSocket};
 use tracing::warn;
 use udp_listener::Conn;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct AccessServerUdp {
+    #[serde(default)]
+    #[serde(alias = "proxy_group")]
+    pub conn_selector: HashMap<Arc<str>, RouteSelectorBuilder>,
+}
+impl Merge for AccessServerUdp {
+    type Error = AnyError;
+
+    fn merge(self, other: Self) -> Result<Self, Self::Error>
+    where
+        Self: Sized,
+    {
+        let conn_selector = merge_map(self.conn_selector, other.conn_selector)?;
+        Ok(Self { conn_selector })
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -205,6 +225,25 @@ impl loading::ReloadIdentity for UdpAccessServerBuilder {
         self.listen_addr.clone()
     }
 }
+impl crate::access_server::AccessServerConfigKind for UdpAccessServerConfig {
+    type ConnHandler = UdpAccessConnHandler;
+    type Server = UdpServer<UdpAccessConnHandler>;
+    type Builder = UdpAccessServerBuilder;
+    fn into_builder(
+        self,
+        context: &crate::access_server::AccessPrepareContext<'_>,
+        probes: &mut ProbeFutures,
+    ) -> Result<Self::Builder, common::error::AnyError> {
+        Ok(UdpAccessServerConfig::into_builder(
+            self,
+            context.udp_conn_selector,
+            &context.udp_registries,
+            context.runtime.udp.clone(),
+            probes,
+        )?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,6 +272,22 @@ mod tests {
                 sender
             },
         }
+    }
+
+    #[test]
+    fn udp_access_schema_rejects_route_table_and_accepts_conn_selector() {
+        let empty: AccessServerUdp = serde_json::from_str("{}").unwrap();
+        assert!(empty.conn_selector.is_empty());
+        assert!(
+            serde_json::from_str::<AccessServerUdp>(
+                r#"{"route_table": {"default": [{"matcher": {}, "action": "block"}]}}"#
+            )
+            .is_err(),
+            "udp access route_table is dead schema and must be rejected"
+        );
+        let selector: AccessServerUdp =
+            serde_json::from_str(r#"{"conn_selector": {"default": {"chains": []}}}"#).unwrap();
+        assert!(selector.conn_selector.contains_key("default"));
     }
 
     /// A datagram accepted by the access server is routed to the single

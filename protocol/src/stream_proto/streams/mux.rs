@@ -99,9 +99,9 @@ where
 /// connector.
 #[derive(Debug, Error)]
 pub enum ConnectorDriverError {
-    /// The connector's command loop exited. For the rtp_mux connector this
-    /// only happens when its command sender is dropped, i.e. every
-    /// `RtpMuxConnector` handle has gone away; the connector is inert.
+    /// The connector's command loop exited. This only happens when its command
+    /// sender is dropped, i.e. every connector handle has gone away; the
+    /// connector is inert.
     #[error("mux connector command loop exited; connector is inert")]
     ConnectorExited,
     /// The proxy reset listener exited after a [`ConnectorResetSignal`]
@@ -112,8 +112,8 @@ pub enum ConnectorDriverError {
 
 /// The driver for a mux connector (`TcpMuxConnector` / `RtpMuxConnector`).
 ///
-/// It runs the connector's command loop (and, for rtp_mux, the reset
-/// listener that tears down sessions on a [`ConnectorResetSignal`]). Spawn
+/// It runs the connector's command loop (and, where the connector has one,
+/// the reset listener that tears down sessions on a [`ConnectorResetSignal`]). Spawn
 /// it into the parent runtime's actively-reaped `JoinSet` so its exit is
 /// observed and its drop aborts the connector task.
 ///
@@ -147,13 +147,13 @@ pub trait MuxUdpFlowHandler: std::fmt::Debug + Send + Sync + 'static {
     ) -> AnyResult;
 }
 
-/// The combined stream + optional UDP proxy handler behind a mux proxy
-/// listener. The two handlers share the listener's header/payload keys, and
-/// bundling them lets a reload hot-swap both at once.
+/// The combined stream + UDP proxy handler behind a mux proxy listener.
+/// The two handlers share the listener's header/payload keys, and bundling
+/// them lets a reload hot-swap both at once.
 #[derive(Debug)]
 pub struct MuxProxyHandler {
     pub stream: StreamProxyConnHandler,
-    pub udp: Option<Box<dyn MuxUdpFlowHandler>>,
+    pub udp: Box<dyn MuxUdpFlowHandler>,
 }
 impl common::loading::HandleConn for MuxProxyHandler {}
 impl StreamServerHandleConn for MuxProxyHandler {
@@ -165,8 +165,8 @@ impl StreamServerHandleConn for MuxProxyHandler {
     }
 }
 impl MuxProxyConnHandler for MuxProxyHandler {
-    fn udp_flow_handler(&self) -> Option<&dyn MuxUdpFlowHandler> {
-        self.udp.as_deref()
+    fn udp_flow_handler(&self) -> &dyn MuxUdpFlowHandler {
+        self.udp.as_ref()
     }
 }
 
@@ -175,16 +175,7 @@ impl MuxProxyConnHandler for MuxProxyHandler {
 /// Implemented by [`MuxProxyHandler`]; generic over `ConnHandler` so the
 /// mux servers stay independent of the concrete handler type.
 pub trait MuxProxyConnHandler: StreamServerHandleConn + Send + Sync + 'static {
-    fn udp_flow_handler(&self) -> Option<&dyn MuxUdpFlowHandler>;
-}
-
-impl From<rtp_mux::SocketAddrPair> for SocketAddrPair {
-    fn from(value: rtp_mux::SocketAddrPair) -> Self {
-        Self {
-            local_addr: value.local_addr,
-            peer_addr: value.peer_addr,
-        }
-    }
+    fn udp_flow_handler(&self) -> &dyn MuxUdpFlowHandler;
 }
 
 /// Dispatch one accepted mux stream by its flow-kind byte, for both the
@@ -220,13 +211,7 @@ pub async fn dispatch_mux_flow<ConnHandler, S, Wrapped, WrapStream>(
             conn_handler.handle_stream(stream).await;
         }
         MuxFlowKind::Udp => {
-            let Some(udp_handler) = conn_handler.udp_flow_handler() else {
-                warn!(
-                    ?addr,
-                    "UDP mux flow received but the proxy has no UDP handler"
-                );
-                return;
-            };
+            let udp_handler = conn_handler.udp_flow_handler();
             counter!(udp_flows_counter).increment(1);
             let (reader, writer) = tokio::io::split(stream);
             if let Err(error) = udp_handler

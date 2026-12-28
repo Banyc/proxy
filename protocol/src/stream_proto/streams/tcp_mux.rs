@@ -360,10 +360,7 @@ impl loading::Build for TcpMuxProxyServerBuilder {
             self.inner.allow_loopback,
         )
         .map_err(TcpMuxProxyServerBuildError::Udp)?;
-        Ok(MuxProxyHandler {
-            stream,
-            udp: Some(udp),
-        })
+        Ok(MuxProxyHandler { stream, udp })
     }
 }
 #[derive(Debug, Error)]
@@ -386,6 +383,19 @@ pub async fn build_tcp_mux_proxy_server(
     let server = TcpMuxServer::new(listener, handler, session_spawner);
     Ok(server)
 }
+impl crate::proxy_server::ProxyServerConfigKind for TcpMuxProxyServerConfig {
+    type ConnHandler = MuxProxyHandler;
+    type Server = TcpMuxServer<MuxProxyHandler>;
+    type Builder = TcpMuxProxyServerBuilder;
+    fn into_builder(
+        self,
+        context: &Runtime,
+        _cc_link: Option<rtp::cc::CcSignalHub>,
+    ) -> Self::Builder {
+        TcpMuxProxyServerConfig::into_builder(self, context.clone())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

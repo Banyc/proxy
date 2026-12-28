@@ -1091,6 +1091,30 @@ The default-tier tests pinning this are in `protocol::route`,
 `old_top_level_endpoint_addresses_are_rejected_by_server_config`), and
 `protocol/tests/loader_kinds_commit_scope`. No tri-mandate bound is touched.
 
+## Locality cleanup: mux boundary and module-owned composition
+
+The shared mux layer is transport-agnostic: `stream_proto::streams::mux` has
+no concrete `rtp_mux` dependency (the `rtp_mux::SocketAddrPair` conversion
+lives in `streams::rtp_mux::server`), and `MuxProxyHandler`/
+`MuxProxyConnHandler` carry a non-optional `MuxUdpFlowHandler` — dispatch has
+no missing-handler branch. Proxy and access listener composition uses
+module-owned `ProxyServerConfigKind`/`AccessServerConfigKind` registration
+rows: protocol configs own listen schemas, validation and builders, while the
+central modules only compose loaders. The dead
+`access_server.udp.route_table` schema surface was removed and is rejected by
+the UDP access config; `HopConfigBuildError::MisplacedOption` was removed and
+`rtp_mux::hop_config` returns `RtpMuxHopBuildError`. Generic UDP datagram
+transport/runtime primitives in `common` are intentionally accepted as the
+shared datagram contract (lossy, truncatable, limited-size packets, analogous
+to raw IP), not a protocol-specific locality violation.
+
+Default-tier tests pinning this include
+`protocol::udp_proto::access_server::tests::udp_access_schema_rejects_route_table_and_accepts_conn_selector`,
+`protocol::access_server::tests::a_conn_selector_key_may_not_shadow_the_direct_or_block_actions`,
+the mux stream/UDP dispatch tests in `protocol` and `tests` (including
+`tests::udp` and `tests::stream`), and the proxy/access loader-kind commit
+tests. No tri-mandate bound is touched.
+
 ## Explicit rtp_mux ports and protocol-local hop behavior
 
 `rtp_mux` no longer allocates an adjacent interactive/bulk pair by default and
