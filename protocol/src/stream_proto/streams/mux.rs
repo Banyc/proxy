@@ -70,11 +70,7 @@ where
     writer.write_all(&[kind.byte()]).await
 }
 
-/// Read the flow-kind byte that starts every mux-proxy stream.
-///
-/// The byte is required, so EOF or a timeout before it is an error; an
-/// unknown kind is `InvalidData`. Datagram-flow peers that close before
-/// sending anything surface their close on the first datagram read instead.
+/// Read the required flow-kind byte; EOF, timeout and unknown kinds are errors.
 pub async fn read_flow_kind<Stream>(stream: &mut Stream) -> io::Result<MuxFlowKind>
 where
     Stream: AsyncRead + Unpin,
@@ -90,36 +86,17 @@ where
     })
 }
 
-/// A fatal error from a mux connector driver.
-///
-/// A connector driver is a process-lifetime task: it only exits when its
-/// command loop or reset listener terminates, which leaves the connector
-/// inert. Such an exit is fatal — the owning `server_tasks` `JoinSet` must
-/// surface it so the server does not continue running with a dead
-/// connector.
+/// A fatal mux connector driver exit; the connector is inert afterwards.
 #[derive(Debug, Error)]
 pub enum ConnectorDriverError {
-    /// The connector's command loop exited. This only happens when its command
-    /// sender is dropped, i.e. every connector handle has gone away; the
-    /// connector is inert.
     #[error("mux connector command loop exited; connector is inert")]
     ConnectorExited,
-    /// The proxy reset listener exited after a [`ConnectorResetSignal`]
-    /// reset failed, i.e. the connector refused or failed a reset.
     #[error("mux connector reset listener exited after a failed reset")]
     ResetListenerExited,
 }
 
-/// The driver for a mux connector (`TcpMuxConnector` / `RtpMuxConnector`).
-///
-/// It runs the connector's command loop (and, where the connector has one,
-/// the reset listener that tears down sessions on a [`ConnectorResetSignal`]). Spawn
-/// it into the parent runtime's actively-reaped `JoinSet` so its exit is
-/// observed and its drop aborts the connector task.
-///
-/// Its [`Future::Output`] is a [`ConnectorDriverError`]: the driver only
-/// exits when one of its children terminates, which is fatal — the
-/// connector is left inert and must not continue serving.
+/// A mux connector's command-loop driver; spawning it into a reaped task set
+/// surfaces fatal exits, and dropping it aborts the connector.
 #[must_use = "the connector is inert until the driver is spawned"]
 pub struct MuxConnectorDriver(Pin<Box<dyn Future<Output = ConnectorDriverError> + Send + 'static>>);
 
@@ -170,22 +147,12 @@ impl MuxProxyConnHandler for MuxProxyHandler {
     }
 }
 
-/// The handler a mux proxy listener dispatches accepted streams to.
-///
-/// Implemented by [`MuxProxyHandler`]; generic over `ConnHandler` so the
-/// mux servers stay independent of the concrete handler type.
+/// Handler a mux proxy listener dispatches accepted streams to.
 pub trait MuxProxyConnHandler: StreamServerHandleConn + Send + Sync + 'static {
     fn udp_flow_handler(&self) -> &dyn MuxUdpFlowHandler;
 }
 
-/// Dispatch one accepted mux stream by its flow-kind byte, for both the
-/// tcpmux and rtpmux proxy servers.
-///
-/// `STREAM_FLOW_KIND` flows are wrapped by `wrap_stream` and handed to the
-/// stream proxy handler; `UDP_FLOW_KIND` flows are framed with the same
-/// `udp_mux` layout the reverse tunnel uses and handed to the UDP proxy
-/// handler. The wire format on the stream is therefore identical to reverse
-/// tunneling on every mux transport.
+/// Dispatch an accepted mux stream by its flow-kind byte (stream or UDP).
 pub async fn dispatch_mux_flow<ConnHandler, S, Wrapped, WrapStream>(
     mut stream: S,
     addr: SocketAddrPair,

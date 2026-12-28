@@ -113,12 +113,8 @@ where
         };
         let listener = &self.listener;
         let session_spawner = self.session_spawner.clone();
-        // The current handler, shared with every established TCP mux session.
-        // A reload replaces it here (via `on_handler_replaced`) and bumps the
-        // generation watch; each accepted mux substream clones whatever is
-        // current, so reloads reach substreams opened on sessions that
-        // predate the reload instead of being pinned to the TCP-accept-time
-        // handler.
+        // Current handler shared with established sessions; reloads reach
+        // later substreams instead of pinning to the accept-time handler.
         let reloadable = self.reloadable.clone();
         common::lifecycle::serve_loop::serve_loop(
             addr,
@@ -199,12 +195,7 @@ where
 }
 pub use common::lifecycle::serve_loop::ServeLoopError;
 
-/// Injectable query for a stream's local/peer address pair.
-///
-/// [`TcpStream`] answers from the live socket. A fake can stand in for tests
-/// that must deterministically exercise the reset path: dropping a listener
-/// does not guarantee that an established connection is immediately reset,
-/// and the socket's address getters may keep answering afterwards.
+/// Injectable local/peer address query for reset-path tests.
 trait SocketAddrQuery {
     fn socket_addr_pair(&self) -> io::Result<SocketAddrPair>;
 }
@@ -256,11 +247,7 @@ impl TcpMuxConnector {
 }
 #[async_trait]
 impl UdpMuxDialer for TcpMuxConnector {
-    /// Open a UDP datagram flow to a remote mux proxy.
-    ///
-    /// Opens a fresh mux stream, writes the UDP flow-kind byte, and frames
-    /// datagrams exactly like reverse tunneling: `[kind=1]` followed by
-    /// `udp_mux` length-prefixed datagrams.
+    /// Open a UDP-flow mux substream framed with the UDP flow-kind byte.
     async fn dial_udp(
         &self,
         addr: SocketAddr,

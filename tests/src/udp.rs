@@ -160,22 +160,18 @@ mod tests {
 
         let mut pkt_buf = BytesMut::with_capacity(PACKET_BUFFER_LENGTH);
 
-        // Start proxy servers
         let proxy_1_config = spawn_proxy(&mut scope, "127.0.0.1:0").await;
         let proxy_2_config = spawn_proxy(&mut scope, "127.0.0.1:0").await;
         let proxy_3_config = spawn_proxy(&mut scope, "127.0.0.1:0").await;
         let proxies: Arc<[_]> = vec![proxy_1_config, proxy_2_config, proxy_3_config].into();
 
-        // Message to send
         let req_msg = b"hello world";
         let resp_msg = b"goodbye world";
 
-        // Start greet server
         let greet_addr = spawn_greet(&mut scope, "127.0.0.1:0", req_msg, resp_msg, 1).await;
 
         scope
             .run(async {
-                // Connect to proxy server
                 let client = tokio::time::timeout(
                     std::time::Duration::from_secs(30),
                     UdpProxyClient::establish(proxies.clone(), udp_route(greet_addr), &context),
@@ -185,13 +181,10 @@ mod tests {
                 .unwrap();
                 let (mut client_read, mut client_write) = client.into_split();
 
-                // Send message
                 client_write.send(req_msg).await.unwrap();
 
-                // Read response
                 read_response(&mut client_read, resp_msg).await.unwrap();
 
-                // Trace
                 let rtt = tokio::time::timeout(
                     std::time::Duration::from_secs(30),
                     probe_rtt(&mut pkt_buf, &proxies, &context),
@@ -251,18 +244,15 @@ mod tests {
         let mut scope = TestRuntimeScope::new();
         let context = udp_context(&mut scope);
 
-        // Start proxy servers
         let proxy_1_config = spawn_proxy(&mut scope, "127.0.0.1:0").await;
         let proxy_2_config = spawn_proxy(&mut scope, "127.0.0.1:0").await;
         let proxies: Arc<[_]> = vec![proxy_1_config, proxy_2_config].into();
 
-        // Message to send
         let req_msg = b"hello world";
         let resp_msg = b"goodbye world";
 
         let clients = 2;
 
-        // Start greet server
         let greet_addr = spawn_greet(&mut scope, "127.0.0.1:0", req_msg, resp_msg, clients).await;
 
         scope
@@ -274,7 +264,6 @@ mod tests {
                     let greet_addr = greet_addr.clone();
                     let context = context.clone();
                     handles.spawn(async move {
-                        // Connect to proxy server
                         let client = tokio::time::timeout(
                             std::time::Duration::from_secs(30),
                             UdpProxyClient::establish(proxies, udp_route(greet_addr), &context),
@@ -284,10 +273,8 @@ mod tests {
                         .unwrap();
                         let (mut client_read, mut client_write) = client.into_split();
 
-                        // Send message
                         client_write.send(req_msg).await.unwrap();
 
-                        // Read response
                         read_response(&mut client_read, resp_msg).await.unwrap();
                     });
                 }
@@ -305,7 +292,6 @@ mod tests {
         let mut scope = TestRuntimeScope::new();
         let context = udp_context(&mut scope);
 
-        // Start proxy servers
         let mut proxies = Vec::new();
         for _ in 0..STRESS_CHAINS {
             let proxy_config = spawn_proxy(&mut scope, "127.0.0.1:0").await;
@@ -313,11 +299,9 @@ mod tests {
         }
         let proxies: Arc<[_]> = proxies.into();
 
-        // Message to send
         let req_msg = b"hello world";
         let resp_msg = b"goodbye world";
 
-        // Start greet server
         let greet_addr =
             spawn_greet(&mut scope, "127.0.0.1:0", req_msg, resp_msg, usize::MAX).await;
 
@@ -332,7 +316,6 @@ mod tests {
                     handles.spawn(async move {
                         for _ in 0..STRESS_SERIAL {
                             let greet_addr = greet_addr.clone();
-                            // Connect to proxy server
                             let client = tokio::time::timeout(
                                 std::time::Duration::from_secs(30),
                                 UdpProxyClient::establish(
@@ -346,10 +329,8 @@ mod tests {
                             .unwrap();
                             let (mut client_read, mut client_write) = client.into_split();
 
-                            // Send message
                             client_write.send(req_msg).await.unwrap();
 
-                            // Read response
                             read_response(&mut client_read, resp_msg).await.unwrap();
                         }
                     });
@@ -499,9 +480,6 @@ mod tests {
     /// Every hop of a chain is on the path, and each hop enforces its own
     /// egress policy: here the first two hops permit loopback and only the
     /// last one refuses it, so the refusal can only have been produced by the
-    /// third hop — which the reported address also names. A client that
-    /// silently used the first hop alone, dropping the rest of the chain,
-    /// would reach the loopback service and read its reply instead.
     #[tokio::test(flavor = "multi_thread")]
     async fn every_hop_of_a_udp_chain_is_on_the_path() {
         let mut scope = TestRuntimeScope::new();
@@ -551,19 +529,12 @@ mod tests {
     /// The UDP payload key is part of each hop's relay contract: a client
     /// whose datagram payload key differs from the hop's must not get its
     /// datagrams relayed. `multiple_payload_keys_layer_each_udp_hop` pins that
-    /// a correctly keyed encrypted chain relays; this pins that the key
-    /// participates at all — with datagram payload encryption disabled on both
-    /// sides the reply would arrive and this test would fail.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_mismatched_udp_payload_key_does_not_relay_byte_exactly() {
         let mut scope = TestRuntimeScope::new();
         let context = udp_context(&mut scope);
-        // The hop's payload key is random; the client is handed a different
-        // one, so the two sides cannot agree on the payload cipher.
         let hop = spawn_encrypted_proxy(&mut scope, "127.0.0.1:0").await;
         let mismatched = hop.with_payload_crypto(Some(create_random_crypto()));
-        // A destination that echoes whatever it receives, asserting nothing:
-        // a mismatched key delivers garbage, not the request.
         let listener = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let destination = listener.local_addr().unwrap().into();
         scope.spawn_session(async move {
@@ -593,10 +564,6 @@ mod tests {
                 .unwrap();
                 let (mut client_read, mut client_write) = client.into_split();
                 client_write.send(request).await.unwrap();
-                // Every outcome except a byte-exact echo is a pass: the
-                // mismatch may drop the datagram, refuse the flow, or surface
-                // garbage. Only a faithful echo means the payload key was
-                // ignored.
                 let mut buf = [0u8; 1024];
                 match tokio::time::timeout(Duration::from_secs(10), client_read.recv(&mut buf))
                     .await
@@ -616,18 +583,13 @@ mod tests {
         let mut scope = TestRuntimeScope::new();
         let context = udp_context(&mut scope);
 
-        // Start proxy servers
-
-        // Message to send
         let req_msg = b"hello world";
         let resp_msg = b"goodbye world";
 
-        // Start greet server
         let greet_addr = spawn_greet(&mut scope, "127.0.0.1:0", req_msg, resp_msg, 1).await;
 
         scope
             .run(async {
-                // Connect to proxy server
                 let client = tokio::time::timeout(
                     std::time::Duration::from_secs(30),
                     UdpProxyClient::establish(vec![].into(), udp_route(greet_addr), &context),
@@ -637,10 +599,8 @@ mod tests {
                 .unwrap();
                 let (mut client_read, mut client_write) = client.into_split();
 
-                // Send message
                 client_write.send(req_msg).await.unwrap();
 
-                // Read response
                 read_response(&mut client_read, resp_msg).await.unwrap();
             })
             .await;
@@ -650,9 +610,6 @@ mod tests {
     /// registered, so UDP proxy chains can carry datagrams over a mux stream
     /// with the reverse-tunnel wire format.
     async fn mux_udp_runtime(scope: &mut TestRuntimeScope) -> Runtime {
-        // Connector drivers run the per-protocol connector loops (e.g.
-        // rtp_mux, tcp_mux) and are reaped here for the lifetime of the
-        // test runtime.
         let mut connector_drivers = tokio::task::JoinSet::new();
         let connector_config = connector_config_cell(ConnectorConfig::default()).0;
         let udp_connector = Arc::new(UdpConnector::new(connector_config.clone()));
@@ -719,9 +676,6 @@ mod tests {
         protocol: &str,
         payload_crypto: Option<tokio_chacha20::config::Config>,
     ) -> HopConfig {
-        // A fixed shared header key, so multi-hop rtpmux chains (where each
-        // leg reuses the relay's own header key for obfuscation) agree
-        // across hops.
         let crypto = tokio_chacha20::config::Config::new([0x42; 32].into());
         let stream_proxy = StreamProxyConnHandler::new(
             crypto.clone(),
@@ -846,7 +800,6 @@ mod tests {
     /// Await the probe flow's completion signal until it leaves the pending
     /// state, returning the terminal end. Re-entrant: an awaited future
     /// cancelled by a `timeout` leaves the receiver reusable, so a test can
-    /// first assert the flow is still retained and then await its end.
     async fn await_flow_end(end: &mut watch::Receiver<ProbeFlowEnd>) -> ProbeFlowEnd {
         loop {
             let value = *end.borrow_and_update();
@@ -860,17 +813,9 @@ mod tests {
     /// A probe over a relay chain of mux proxies, driven through the
     /// production [`probe_rtt`], must close the flow promptly once its
     /// write half is shut down, instead of idling the echo server out for
-    /// the full [`common::udp_runtime::UDP_FLOW_TIMEOUT`] and tripping the "UDP
-    /// echo flow idle" warning. The completion signal returned with the
-    /// probe reports the actual flow termination: deleting the production
-    /// epilog (the shutdown inside `probe_rtt`) leaves the flow retained
-    /// and this test fails deterministically instead of passing by
-    /// reconstructing the probe by hand.
     async fn probe_over_mux_proxy_chain_closes_the_flow_promptly(protocol: &str) {
         let mut scope = TestRuntimeScope::new();
         let runtime = mux_udp_runtime(&mut scope).await;
-        // Two hops so the probe's echo flow sits behind a relay hop: the
-        // relay is where the EOF previously stalled for 10s.
         let proxy_1 = spawn_mux_udp_proxy_with_payload(&mut scope, &runtime, protocol, None).await;
         let proxy_2 = spawn_mux_udp_proxy_with_payload(&mut scope, &runtime, protocol, None).await;
         let proxies: Arc<[_]> = vec![proxy_1, proxy_2].into();
@@ -886,19 +831,12 @@ mod tests {
                 .unwrap();
                 assert!(rtt > Duration::ZERO);
                 assert!(rtt < Duration::from_secs(1));
-                // The teardown epilog is returned unspawned so the caller
-                // owns it: spawn it into a scoped JoinSet, exactly as
-                // `probe_task` does in production, so the flow's end is
-                // observed and reported.
                 let mut epilogs = tokio::task::JoinSet::new();
                 if let Some(fut) = probe_epilog.fut {
                     epilogs.spawn(fut);
                 }
                 let mut flow_end = probe_epilog.end;
 
-                // The probe's epilog must have torn the flow down: the
-                // completion signal reports a clean EOF well under the
-                // safety timeout, not the timed-out end.
                 let end =
                     tokio::time::timeout(Duration::from_secs(3), await_flow_end(&mut flow_end))
                         .await
@@ -921,9 +859,6 @@ mod tests {
     /// The probe flow's teardown must end cleanly: instead of capturing
     /// log lines and sleeping for a fixed interval, await the deterministic
     /// flow-completion signal and inspect the terminal result directly. A
-    /// clean epilog close is [`ProbeFlowEnd::Eof`]; the retained-until-
-    /// timeout end (or an error) is exactly what the old log-capture test
-    /// guarded against, now observed deterministically.
     async fn probe_over_mux_proxy_chain_finishes_cleanly(protocol: &str) {
         let mut scope = TestRuntimeScope::new();
         let runtime = mux_udp_runtime(&mut scope).await;
@@ -940,8 +875,6 @@ mod tests {
                 .await
                 .expect("timed out probing the mux proxy chain")
                 .unwrap();
-                // Spawn the teardown epilog into a scoped JoinSet, exactly
-                // as `probe_task` does in production.
                 let mut epilogs = tokio::task::JoinSet::new();
                 if let Some(fut) = probe_epilog.fut {
                     epilogs.spawn(fut);
@@ -974,17 +907,11 @@ mod tests {
     /// A mixed mux/raw-UDP chain retains the flow until its safety timeout:
     /// the raw-UDP hop's write-half shutdown reports
     /// [`ShutdownOutcome::Unsupported`], so the probe's EOF cannot propagate
-    /// past it, and the relay aborts the flow only after
-    /// [`common::udp_runtime::UDP_FLOW_TIMEOUT`] of inactivity. The completion
-    /// signal therefore must NOT fire promptly, and must report the late
-    /// EOF of the safety-timeout teardown once the retained relay dies.
     async fn probe_over_mixed_mux_raw_udp_chain_is_retained_until_the_safety_timeout(
         protocol: &str,
     ) {
         let mut scope = TestRuntimeScope::new();
         let runtime = mux_udp_runtime(&mut scope).await;
-        // A mux hop relaying to a raw-UDP hop: the epilog stops at the raw
-        // hop, so the flow is retained.
         let proxy_1 = spawn_mux_udp_proxy_with_payload(&mut scope, &runtime, protocol, None).await;
         let proxy_2 = spawn_proxy(&mut scope, "127.0.0.1:0").await;
         let proxies: Arc<[_]> = vec![proxy_1, proxy_2].into();
@@ -999,18 +926,12 @@ mod tests {
                 .await
                 .expect("timed out probing the mixed mux/raw-UDP chain")
                 .unwrap();
-                // The teardown epilog is owned by the caller: spawn it into
-                // a scoped JoinSet, as `probe_task` does in production, so
-                // the retained flow's end is observed and reported.
                 let mut epilogs = tokio::task::JoinSet::new();
                 if let Some(fut) = probe_epilog.fut {
                     epilogs.spawn(fut);
                 }
                 let mut flow_end = probe_epilog.end;
-                // The response is in hand promptly...
                 assert!(rtt < Duration::from_secs(2));
-                // ...but the flow must be retained: no completion within a
-                // short window that the mux-only chain clears easily.
                 let prompt = tokio::time::timeout(Duration::from_secs(2), async {
                     await_flow_end(&mut flow_end).await
                 })
@@ -1019,14 +940,6 @@ mod tests {
                     prompt.is_err(),
                     "a raw-UDP hop must retain the flow until its safety timeout, got {prompt:?}"
                 );
-                // The safety timeout aborts the retained relay. How that is
-                // observed at the probe's read half is transport-dependent:
-                // the tcpmux drop cascade delivers a late EOF, while the
-                // rtp_mux drop path does not close the client lane within
-                // the teardown bound, so the scoped epilog reports the
-                // timed-out end. Both prove the flow was retained and then
-                // released by the safety timeout rather than closed
-                // promptly.
                 let end = tokio::time::timeout(Duration::from_secs(20), async {
                     await_flow_end(&mut flow_end).await
                 })

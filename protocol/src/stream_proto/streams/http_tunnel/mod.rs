@@ -317,10 +317,7 @@ impl TunnelError {
     }
 }
 
-/// A request is an upgrade request when it carries an `Upgrade` header and
-/// nominates `upgrade` as a connection option (RFC 7230 §6.7). Such requests
-/// are forwarded with their upgrade headers intact; if the origin answers
-/// `101 Switching Protocols`, the proxy tunnels the upgraded connection.
+/// True when the request carries `Upgrade` and names `upgrade` in `Connection`.
 fn is_upgrade_request(req: &Request<hyper::body::Incoming>) -> bool {
     if !req.headers().contains_key(hyper::header::UPGRADE) {
         return false;

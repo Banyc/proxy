@@ -177,7 +177,6 @@ mod tests {
         let connector_reset = ConnectorResetSignal(Notify::new());
         let (session_spawner, mut session_rx) = common::session::SessionSpawner::channel();
         let (retention_actor, retention) = common::lifecycle::retention::RetentionActor::new();
-        // Test-owned tasks; aborted via JoinSet drop at the end of the test.
         let mut test_tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
         test_tasks.spawn(async move {
             let _retention_actor = retention_actor;
@@ -232,7 +231,6 @@ mod tests {
                     .await
                     .unwrap();
             let proxy_addr = server.listener().local_addr().unwrap();
-            // Test-owned server task; lifetime is the test runtime.
             test_tasks.spawn(async move {
                 let (_set_conn_handler_tx, set_conn_handler_rx) =
                     loading::replace_conn_handler_channel();
@@ -245,7 +243,6 @@ mod tests {
         let origin_addr = {
             let listener = TcpListener::bind("[::]:0").await.unwrap();
             let origin_addr = listener.local_addr().unwrap();
-            // Test-owned origin server; lifetime is the test runtime.
             test_tasks.spawn(async move {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut buf = [0; 1024];
@@ -275,10 +272,6 @@ mod tests {
             stream.read_exact(msg_buf).await.unwrap();
             assert_eq!(msg_buf, resp_msg);
         }
-        // The reaper only exits once every `SessionSpawner` sender is dropped;
-        // the proxy server keeps one alive for the test's lifetime, so the
-        // reaper cannot finish on its own. Dropping `test_tasks` at the end of
-        // the test aborts the server/origin/reaper as the backstop.
     }
 }
 

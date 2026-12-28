@@ -308,10 +308,7 @@ pub async fn build_rtp_proxy_server(
     zero_nonce_prefix: bool,
 ) -> Result<RtpServer<StreamProxyConnHandler>, ListenerBindError> {
     let fec = false;
-    // The rtp transport to this hop is always obfuscated with the derived
-    // header key, so the peer connector (which holds the same header key)
-    // matches. The key is fixed at bind: the listener decrypts each datagram
-    // once at the dispatch and routes decrypted bytes to connections.
+    // Obfuscated with the derived header key; fixed at bind.
     let obfuscation_key = Some(*stream_proxy.header_crypto().key());
     let listener = rtp::udp::Listener::bind(
         listen_addr,

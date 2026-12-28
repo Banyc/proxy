@@ -1,55 +1,6 @@
 //! Liveness soak of the proxy runtime's own lifecycle.
 //!
 //! Each instance drives one real `proxy` process through repeated reload
-//! cycles and asserts, on every cycle, the lifecycle facts a single scripted
-//! sequence can miss: a defect that needs many reloads to appear (a lost
-//! wakeup, a reload path that stalls, a generation that is never retired, a
-//! route that is never swapped) is caught by the volume.
-//!
-//! One cycle drives, through the process's own config-file watcher:
-//!
-//! 1. **Probe** — a generation whose connection selector probes a hop must
-//!    dial it. The probe task is spawned at commit and issues its first round
-//!    immediately, and the hop belongs to that cycle, so a hop that is never
-//!    dialed is a probe task that never ran — which is what a generation
-//!    committed with an already-cancelled token looks like.
-//! 2. **Spawn** — with no listener live, the config's listener key is new, so
-//!    the generation must bind a socket and log its port; sessions through it
-//!    relay to the destination the generation names, and the session table
-//!    renders them under that destination.
-//! 3. **Replace** — the config changes the stream destination while keeping
-//!    the listener's `listen_addr` key, so the live listener must keep its
-//!    port and adopt the new handler: sessions opened after the commit relay
-//!    to the new destination. The commit is witnessed by the listener's own
-//!    `Connection handler set` log line, so nothing below races the reload.
-//! 4. **Refused preparation** — a config that deserializes but cannot resolve
-//!    (`conn_selector` names no selector) must leave the live generation
-//!    exactly as it was: the same port still relaying to step 3's
-//!    destination, with no handler swap and no new listener.
-//! 5. **Sessions in flight** — sessions opened before the reloads keep
-//!    serving across them and keep the destination they were opened against.
-//! 6. **Retire** — removing the listener from the config must close its
-//!    listening socket: a fresh connect to the old port is refused, while a
-//!    session already established on it keeps relaying.
-//!
-//! The soak closes with one more accounting check: every session the cycles
-//! established has ended, so the session table must settle to exactly the one
-//! session that never did — a table that keeps a finished session's row is
-//! still growing at that point, which over a soak is an unbounded leak.
-//!
-//! Every wait is bounded, and a wait that expires is reported as a failure of
-//! a named kind rather than retried: a stall is a finding here, not noise.
-//! The kinds separate a config change the serve loop never observed, a
-//! process that exited, an observed change whose effect never arrived, a
-//! listener that was never retired, and a session that stopped being served.
-//!
-//! One run is bounded evidence, not proof: with zero failures over N cycles
-//! the one-sided 95% upper bound on the per-cycle failure rate is about
-//! `3/N`. The summary the test prints states the cycles, the concurrency, the
-//! load and that bound, so a clean run can be read as the exclusion it is.
-//! Scale is set by `PROXY_SOAK_INSTANCES`, `PROXY_SOAK_CYCLES` and
-//! `PROXY_SOAK_BURST`; the defaults keep an ordinary workspace test run
-//! short, and the soak is deepened by raising them.
 
 use std::{
     path::PathBuf,
@@ -96,23 +47,13 @@ const TOKEN_LEN: usize = 16;
 /// process's own evidence.
 #[derive(Debug, Clone, Copy)]
 struct Budgets {
-    /// The serve loop consuming a config change (its own log line).
     notify: Duration,
-    /// A new listener appearing: bind, commit, first poll.
     spawn: Duration,
-    /// A live listener adopting a new handler.
     replace: Duration,
-    /// A refused preparation being reported.
     prepare_fail: Duration,
-    /// A retired listener's socket closing.
     retire: Duration,
-    /// One session's connect, request and echo.
     relay: Duration,
-    /// The session table rendering a session that is open.
     accounting: Duration,
-    /// The session table settling after every session has ended. A finished
-    /// session's row is retained for `DEAD_SESSION_RETENTION_DURATION`, so
-    /// this bound covers that retention plus the removal itself.
     settle: Duration,
 }
 
@@ -280,8 +221,6 @@ struct Responder {
     port: u16,
     accepts: Arc<AtomicUsize>,
     received: Arc<Mutex<Vec<[u8; TOKEN_LEN]>>>,
-    /// Object-owned: dropping the responder aborts its accept loop, which
-    /// owns the connection handlers, so no task outlives the test.
     _tasks: JoinSet<()>,
 }
 
@@ -289,7 +228,6 @@ impl Responder {
     /// Bind an ephemeral loopback listener. `bind` chooses a free port, but
     /// that port can be taken between the choice and the bind, so a bounded
     /// number of attempts is made; exhausting them fails loudly rather than
-    /// degrading the soak.
     async fn bind() -> Self {
         let mut listener = None;
         for _ in 0..16 {
@@ -411,7 +349,6 @@ impl ProbeHop {
     /// Wait, bounded, for the hop to be dialed. A generation whose selector
     /// probes this hop dials it as soon as its probe task is spawned at
     /// commit, and the hop belongs to one cycle, so a dial that never arrives
-    /// is a probe task that never ran.
     async fn await_dials(&self, want: usize, budget: Duration) -> Result<(), String> {
         let deadline = Instant::now() + budget;
         loop {
@@ -476,13 +413,8 @@ impl PhaseCtx {
 enum PhaseEffect {
     /// A new listening socket, logged with its port.
     NewListener,
-    /// An existing listening socket adopting a new handler.
     HandlerSwap,
-    /// A preparation rejected, leaving the live generation serving.
     PrepareRefused,
-    /// The commit is witnessed by the served change alone; the effect is
-    /// asserted by the caller through something other than a log line (a
-    /// socket closing, a probe dialing its hop).
     CommittedByCaller,
 }
 
@@ -596,9 +528,6 @@ impl Proc {
             dir,
         };
         // The monitor address is the one port the test does not choose; the
-        // process logs it before serve starts, so this cannot race a reload.
-        // It is not a witness that the initial config was read: the initial
-        // generation's own effect is, and the caller waits for that.
         let ctx = PhaseCtx::new(0, "startup");
         proc.await_line(MONITOR_LINE, 1, budget.spawn, ctx)
             .await
@@ -767,13 +696,8 @@ struct Soak {
     proc: Proc,
     /// The port of the generation's listener the next cycle drives.
     live_port: u16,
-    /// A session opened against the warm-up generation and never closed, so
-    /// every later reload is asserted to leave a pre-existing session alone.
     long_lived: TcpStream,
-    /// The destination the long-lived session was opened against: its route
-    /// is fixed at accept time, so every ping must arrive here.
     long_lived_dest: Responder,
-    /// Counters for the run summary.
     reloads: usize,
     sessions: usize,
 }
@@ -782,21 +706,7 @@ impl Soak {
     /// Spawn the process and bring it to the state every cycle starts from: a
     /// listener bound to `warm.port`, with a long-lived session open against
     /// it.
-    ///
-    /// The initial config has no listener, so the first committed change
-    /// spawns one. That first write is also the run's one chance to hit the
-    /// serve loop's subscription window (a notification sent before the loop
-    /// subscribes is dropped), so it happens before any assertion depends on
-    /// a generation: if it is lost, the run fails as `CHANGE-NOT-OBSERVED`
-    /// rather than silently measuring fewer cycles.
     async fn start(name: String, budget: Budgets) -> Result<Self, Failure> {
-        // The initial config's own effect is the witness that the process read
-        // and committed it: a probe chain with no listener at all, whose hop
-        // is dialed as soon as the initial generation's probe task runs. No
-        // other config is written until that dial is seen, which is what makes
-        // the first write unambiguous — a config written before the initial
-        // read would otherwise *be* the initial config, and the write's own
-        // effect would never appear.
         let initial_hop = ProbeHop::bind().await;
         let mut proc =
             Proc::spawn(name, &config_probe("initial", initial_hop.port), budget).await?;
@@ -819,9 +729,6 @@ impl Soak {
             )
             .await
         {
-            // A generation that could not be bound says so in the process's
-            // own log; a spawn that never happened says nothing, so the
-            // evidence is what tells the two apart.
             let refused = proc.count(PREPARE_FAIL_LINE) > prepare_fails_before;
             let detail = if refused {
                 format!(
@@ -873,9 +780,6 @@ impl Soak {
                     .to_owned(),
             });
         }
-        // The warm-up generation is retired before the first cycle: every
-        // cycle starts with no listener, and the long-lived session spans a
-        // retirement from its first moment.
         let ctx = PhaseCtx::new(0, "warmup-retire");
         if let Err(e) = proc
             .apply_config(
@@ -922,15 +826,7 @@ impl Soak {
     /// Run one cycle, leaving the process with no listener and the long-lived
     /// session still open: the state every cycle starts from. A failure stops
     /// the instance, because every assertion after it depends on the state
-    /// this cycle should have left behind.
     async fn cycle(&mut self, cycle: usize, knobs: Knobs, budget: Budgets) -> Result<(), Failure> {
-        // (1) Probe: a generation whose connection selector probes a hop must
-        // dial it. The probe task is spawned at commit and dials its first
-        // round immediately, and the hop belongs to this cycle, so a dial to
-        // it can only come from this generation. This is the direction the
-        // generation's cancellation token governs: a token cancelled while
-        // the generation is being committed leaves the probe task nothing to
-        // run, and the hop is never dialed.
         let ctx = PhaseCtx::new(cycle, "probe");
         let hop = ProbeHop::bind().await;
         self.proc
@@ -950,8 +846,6 @@ impl Soak {
         let fresh = Responder::bind().await;
         let next = Responder::bind().await;
 
-        // (2) Spawn: no listener is live, so the config's listener key is new
-        // and this generation must bind a socket and log its port.
         let ctx = PhaseCtx::new(cycle, "spawn");
         let prepare_fails_before = self.proc.count(PREPARE_FAIL_LINE);
         if let Err(e) = self
@@ -972,9 +866,6 @@ impl Soak {
             .burst(&fresh, cycle, 5, knobs.burst, "spawn", budget)
             .await?;
         self.sessions += served;
-        // The accounting witness is held open across the poll: a session's row
-        // is the operator's view of a session that exists, so the poll must
-        // not race the row's removal.
         let witness_token = token(cycle as u64, 5, u64::MAX);
         let witness = open_session(self.live_port, witness_token, budget.relay)
             .await
@@ -1000,8 +891,6 @@ impl Soak {
         drop(witness);
         self.check_long_lived(cycle, 6, "spawn", budget).await?;
 
-        // (3) Replace: the destination changes, the listener's key does not,
-        // so the live listener must keep its port and adopt the new handler.
         let ctx = PhaseCtx::new(cycle, "replace");
         let listeners_before = self.proc.count(LISTEN_LINE);
         self.proc
@@ -1029,15 +918,10 @@ impl Soak {
             .await?;
         self.sessions += served;
 
-        // Sessions opened before the reload must still be in flight: this
-        // cycle's spanning set is opened now and checked after the refused
-        // preparation below.
         let mut spanning = self
             .spanning(&next, cycle, 8, knobs.spanning(), "replace", budget)
             .await?;
 
-        // (4) Refused preparation: a config that cannot resolve must install
-        // nothing.
         let ctx = PhaseCtx::new(cycle, "prepare-refused");
         let handlers_before = self.proc.count(HANDLER_LINE);
         let listeners_before = self.proc.count(LISTEN_LINE);
@@ -1072,14 +956,9 @@ impl Soak {
         self.ping(&mut spanning, &next, cycle, 9, "prepare-refused", budget)
             .await?;
 
-        // (5) The long-lived session must still reach the destination it was
-        // opened against, after this cycle's commits, one of them a handler
-        // swap.
         self.check_long_lived(cycle, 3, "long-lived", budget)
             .await?;
 
-        // (6) Retire: removing the listener must close its socket, and a
-        // session already established on it must keep relaying.
         let ctx = PhaseCtx::new(cycle, "retire");
         let retired = self.live_port;
         self.proc
@@ -1113,9 +992,6 @@ impl Soak {
     /// A spawn whose new listener never appeared: a generation whose bind
     /// failed is logged by the process as a refused preparation, and that is
     /// not a reload path that stalled — it is a generation that could not be
-    /// created (on a loaded host, loopback ephemeral-port exhaustion makes
-    /// `bind("127.0.0.1:0")` fail). The cycle still fails; only the attributed
-    /// kind changes, so the report says which of the two it was.
     fn classify_spawn(&mut self, failure: Failure, prepare_fails_before: usize) -> Failure {
         if self.proc.count(PREPARE_FAIL_LINE) > prepare_fails_before {
             let line = self
@@ -1138,9 +1014,6 @@ impl Soak {
     /// The soak's closing accounting check: every session the cycles
     /// established has ended, so the table must settle to exactly the one
     /// session that never did. A table that keeps a finished session's row is
-    /// still growing at this point — over a soak that is an unbounded leak —
-    /// and a table that never records a row renders the same empty view as a
-    /// runtime wired with no table at all.
     async fn settle_accounting(&self, cycles: usize, budget: Budgets) -> Result<(), Failure> {
         let ctx = PhaseCtx::new(cycles, "accounting-settled");
         await_only_open_session(&self.proc.monitor, self.long_lived_dest.port, budget.settle)
@@ -1151,7 +1024,6 @@ impl Soak {
     /// Relay one token on the session opened against the warm-up generation
     /// and require it to arrive at the destination that session was opened
     /// against: a reload must not re-point or divert a session that is
-    /// already in flight.
     async fn check_long_lived(
         &mut self,
         cycle: usize,
@@ -1314,10 +1186,6 @@ async fn await_accounting(monitor: &str, dest_port: u16, budget: Duration) -> Re
 /// Wait, bounded, for the session table to render exactly the sessions that
 /// are still open, and require that set to be the one session whose
 /// destination is `open_destination`: every other session the cycle
-/// established has ended, so its row must be gone. A table that keeps a row
-/// after its session ends grows without bound over a soak, and one that never
-/// records a row renders the same empty view as a runtime wired with no table
-/// at all.
 async fn await_only_open_session(
     monitor: &str,
     open_destination: u16,
@@ -1329,7 +1197,6 @@ async fn await_only_open_session(
     loop {
         if let Ok(response) = http_get(monitor, "/sessions").await {
             let (stream_rows, _) = session_blocks(&response);
-            // The header row plus exactly one session row.
             if stream_rows.len() == 2
                 && stream_rows[1].split_whitespace().any(|cell| cell == needle)
             {

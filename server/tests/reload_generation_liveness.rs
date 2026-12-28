@@ -1,31 +1,6 @@
 //! Pins the reload controller's per-generation listener lifecycle through the
 //! one effect a committed generation has outside the process: the route-chain
 //! RTT probes it owns.
-//!
-//! `prepare_reload` takes a fresh [`tokio_util::sync::CancellationToken`] per
-//! generation and disarms its `CancelOnDrop` guard on success, so a prepared
-//! generation keeps a live token. `commit_reload` returns that token's
-//! `DropGuard`, `serve` holds it in `_cancellation_guard`, and the assignment
-//! that installs the next generation's guard drops the previous one — which is
-//! what retires the generation it replaces. The token reaches exactly one live
-//! consumer: `GaugedRouteChain`'s probe task. A generation that is alive
-//! therefore probes its hop, and a generation that has been retired stops.
-//!
-//! The oracle is a pair of test-owned TCP listeners bound at `127.0.0.1:0`.
-//! The test is the dialed party, so it never has to learn a port the proxy
-//! chose and never races one: both listeners bind an ephemeral port, so no
-//! bind can be taken and none needs a retry. `probe_rtt = true` puts the
-//! chains' probe tasks in the generation, and a probe task issues its first
-//! round immediately on spawn, so both generations dial on a deterministic
-//! trigger (commit) rather than on a timer.
-//!
-//! Generation 0's selector names listener A; the reloaded generation's names
-//! listener B. The test drives the reload through the production serve loop's
-//! config reader, so the assertion that B is dialed is an assertion about the
-//! generation the loop actually committed. The only wall-clock waits are the
-//! loop's own debounce (awaited as a config read, never as a duration), a
-//! settle, and the superseded-generation window; none is an expected-latency
-//! assertion.
 
 use std::{
     sync::{
@@ -50,9 +25,6 @@ use tokio::net::TcpListener;
 /// How many independent probed chains each generation's selector names. Each
 /// chain gets its own probe task, so this is also the number of concurrent
 /// probe streams a live generation runs — which is what makes the
-/// superseded-generation window below a strong detector rather than a hopeful
-/// one. The count is asserted, not assumed: the test requires a full burst of
-/// [`PROBE_CHAINS`] connections from the generation under observation.
 const PROBE_CHAINS: usize = 64;
 
 /// The example header key, shared by every hop in these configs.
@@ -64,8 +36,6 @@ const HEADER_KEY: &str = "cHJveHktZXhhbXBsZS1rZXk";
 struct ProbeTarget {
     port: u16,
     accepts: Arc<AtomicUsize>,
-    /// Object-owned: dropping the target aborts the accept loop instead of
-    /// leaving it detached.
     _accept_loop: tokio::task::JoinSet<()>,
 }
 
@@ -104,7 +74,6 @@ impl ProbeTarget {
     /// Wait, bounded by `budget`, until `want` connections have been accepted.
     /// The budget is a liveness bound on a deterministic trigger, not an
     /// expected latency: the generation's probes dial as soon as they are
-    /// spawned at commit.
     async fn await_accepts(&self, want: usize, budget: Duration, generation: &str) {
         let deadline = Instant::now() + budget;
         loop {
@@ -197,8 +166,6 @@ async fn recv_config(rx: &mut tokio::sync::mpsc::Receiver<usize>) -> Option<usiz
 /// A change notification is broadcast over a `watch` generation counter and is
 /// only observed by a subscriber that already exists. The serve loop
 /// subscribes *after* its initial commit, so a notification sent in that
-/// window is dropped. Retry the change until the serve loop's next config read
-/// lands on the channel; the channel, not the delay, is the success signal.
 async fn await_next_read(
     rx: &mut tokio::sync::mpsc::Receiver<usize>,
     config_changed: &ConfigChangeSignal,
@@ -221,11 +188,6 @@ async fn await_next_read(
 /// A reload installs a live listener generation and retires the one it
 /// replaces.
 ///
-/// The reloaded generation must still be served by its own probe tasks: the
-/// test-owned hop it names is dialed. The superseded generation must be gone:
-/// the hop *it* named stops being dialed. Both directions are read from the
-/// same observable (probe dials), so a runtime that never retired anything
-/// would fail the second half however healthy the first looked.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reload_installs_a_live_generation_and_retires_the_one_it_replaces() {
     let initial_hop = ProbeTarget::bind().await;
@@ -261,16 +223,12 @@ async fn a_reload_installs_a_live_generation_and_retires_the_one_it_replaces() {
         let _exit = serve(reader, context).await;
     });
 
-    // The initial generation is read and committed; every listener binds.
     assert_eq!(
         recv_config(&mut reads_rx).await,
         Some(0),
         "serve must read the initial config"
     );
 
-    // ...and it is alive: a committed generation's probe tasks dial their hop
-    // as soon as they are spawned, so a full burst of one connection per chain
-    // arrives on the hop this generation named.
     initial_hop
         .await_accepts(
             PROBE_CHAINS,
@@ -279,16 +237,8 @@ async fn a_reload_installs_a_live_generation_and_retires_the_one_it_replaces() {
         )
         .await;
 
-    // A config change drives a reload; the serve loop reads the config that
-    // names the other hop. The loop's read is the event awaited here, so the
-    // debounce window is never asserted on: it elapses inside the loop exactly
-    // once and the resulting read is the trigger for everything below.
     await_next_read(&mut reads_rx, &config_changed, 1).await;
 
-    // The reloaded generation is alive. This is the direction the generation
-    // token governs: `prepare_reload` must hand a still-live token to the
-    // commit path, and `serve` must not cancel it when it installs the guard
-    // for the generation being replaced.
     reloaded_hop
         .await_accepts(
             PROBE_CHAINS,
@@ -297,15 +247,6 @@ async fn a_reload_installs_a_live_generation_and_retires_the_one_it_replaces() {
         )
         .await;
 
-    // The superseded generation must be gone. Cancellation is observed through
-    // the same probe stream, so the check is a windowed one: a generation that
-    // was never retired would keep dialing, and [`PROBE_CHAINS`] independent
-    // probe streams each drawing a Poisson gap (mean 6s while healthy, 24s once
-    // the prober backs off after repeated failures, floored at 500ms) miss a
-    // window of `RETIRED_WINDOW` with probability
-    // `exp(-RETIRED_WINDOW / 24s) ^ PROBE_CHAINS` ≈ 2.3e-5. The settle first
-    // absorbs a dial already in flight when the guard was dropped, which
-    // cannot outlive a loopback round.
     tokio::time::sleep(Duration::from_millis(300)).await;
     const RETIRED_WINDOW: Duration = Duration::from_secs(4);
     let retired_hop_dials = initial_hop.accepts();
@@ -324,7 +265,6 @@ async fn a_reload_installs_a_live_generation_and_retires_the_one_it_replaces() {
 /// A [`ReadConfig`] that broadcasts a config change from **inside** its first
 /// read. That is precisely the window the serve loop must not miss: the initial
 /// generation is still being built, so a subscription taken only after the
-/// initial commit cannot observe the broadcast, and the change is dropped.
 struct BroadcastingReader {
     configs: std::sync::Mutex<Vec<String>>,
     reads: tokio::sync::mpsc::Sender<usize>,
@@ -371,17 +311,6 @@ impl ReadConfig for BroadcastingReader {
 /// A config change that lands while the **initial** generation is being built
 /// must not be lost.
 ///
-/// The watcher thread is started before `serve`, so a change can be broadcast
-/// at any instant from process start; a `Notify` subscription only observes
-/// broadcasts that happen after it exists. If the serve loop subscribes only
-/// after its initial read and commit, an edit that lands in that window is
-/// silently dropped — not refused, simply never applied — and the process keeps
-/// serving the config it started on until some *later* edit happens to occur.
-///
-/// The oracle is the reader itself: this one broadcasts on its first call, so
-/// the change is guaranteed to land inside the window. The loop's next read is
-/// the assertion; with a late subscription no second read ever happens and the
-/// bounded wait reports it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_change_during_the_initial_generation_is_not_lost() {
     const CONFIG: &str = r#"

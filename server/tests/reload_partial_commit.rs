@@ -1,48 +1,6 @@
 //! Pins what a reload commit installs when one listener dies between
 //! preparation and commit, and what it leaves serving.
 //!
-//! `commit_reload` swaps the stream pool and the shared connector
-//! configuration first and then commits all three listener loaders, in order
-//! (`access_server`, `proxy_server`, `reverse_tunnel`), collecting each
-//! loader's failure instead of short-circuiting. A listener that died since
-//! preparation fails its own op, and the loader keeps going: the ops of one
-//! preparation are independent, so the later ops of that loader still apply,
-//! every other loader is still committed, and every loader's retirement still
-//! runs. The design accepts the resulting state deliberately —
-//! `common/src/loading.rs`'s doc on `Loader::commit` says the caller must
-//! surface a lost handler update even though "the global state may already
-//! have been swapped", and the serve loop reports rather than rolls back and
-//! never retries — so the point of this test is to fix *which* pieces of the
-//! new configuration are live in that state and which are not:
-//!
-//! - the globals (stream pool, connector configuration) are the new
-//!   generation's;
-//! - a listener whose handler replacement can be delivered adopts it even when
-//!   an earlier listener of the same loader died, and relays to the destination
-//!   the new generation named;
-//! - a listener the new configuration added is spawned even when the failed op
-//!   precedes it in its loader's preparation order;
-//! - a listener the new configuration removed is retired, because the loader
-//!   that names it is still committed and retirement runs even inside a loader
-//!   whose own commit failed;
-//! - the listener that died is gone, and the next commit of the same
-//!   configuration re-spawns it.
-//!
-//! Reaching that state needs a listener to die in the window between
-//! preparation and commit, which no configuration can express: a listener
-//! only dies on its own `serve` failure. The test therefore composes the two
-//! production entry points (`prepare_reload` and `commit_reload`) directly
-//! instead of driving `serve`, and kills the listener by aborting the task
-//! the previous commit spawned for it — the same closed
-//! `ReplaceConnHandlerRx` a listener that died on an I/O error leaves behind.
-//! Every listener still binds an ephemeral port on a loopback address, and
-//! its address is read back from the listener's own `Listening` event, so no
-//! port is ever raced.
-//!
-//! The listener tasks live in JoinSets the test owns, because it drives the
-//! loaders directly. The generation that must lose a listener gets its own
-//! JoinSet, which is exactly the state a listener that died on its own leaves
-//! the server's task set in: one task that has returned.
 
 use std::{
     collections::HashMap,
@@ -90,41 +48,22 @@ use tokio::{
 };
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-/// Sessions relay a fixed-size token and the destination echoes it, so a
-/// relay is byte-exact and which destination served a session is read off the
-/// token's identity, never off timing.
 const TOKEN_LEN: usize = 16;
 
-/// The example header key, used by the reverse-tunnel responder.
 const HEADER_KEY: &str = "cHJveHktZXhhbXBsZS1rZXk";
 
-/// The loader key of the listener that dies, and the keys of the two
-/// listeners that must be distinct entries of the same loader. All three bind
-/// an ephemeral port; only the address string is a key, so `[::1]:0` inside
-/// one `tcp_server` array is a different listener from `127.0.0.1:0`.
 const DYING_KEY: &str = "127.0.0.1:0";
 const SURVIVING_KEY: &str = "[::1]:0";
 const ADDED_KEY: &str = "localhost:0";
 
-/// Every await that waits for an effect a commit triggers (a listener
-/// starting, a socket closing) is bounded by this. A budget that expires is
-/// reported with the phase that was waiting, so a stall names itself.
 const BUDGET: Duration = Duration::from_secs(10);
 
-/// The message the serve loop logs when it starts a listener, carrying the
-/// address it bound in an `addr` field.
 const LISTEN_MESSAGE: &str = "Listening";
 
-/// The test's tasks: the process actors live here, so returning from the test
-/// aborts them.
 type Tasks = JoinSet<()>;
 
-/// The server-task set the production loop passes to `commit_reload`; new
-/// listener tasks land here.
 type ServerTasks = JoinSet<AnyResult>;
 
-/// A distinct token per session, so a destination that read it can be told
-/// apart from every other destination.
 fn token(phase: u8, index: u8) -> [u8; TOKEN_LEN] {
     let mut token = [0u8; TOKEN_LEN];
     token[0] = b'T';
@@ -132,8 +71,6 @@ fn token(phase: u8, index: u8) -> [u8; TOKEN_LEN] {
     token[2] = index;
     token
 }
-
-// -- the captured log ----------------------------------------------------------------
 
 #[derive(Default)]
 struct CaptureVisitor {
@@ -160,9 +97,6 @@ impl tracing::field::Visit for CaptureVisitor {
     }
 }
 
-/// Renders every event's target and fields into a buffer, so the test reads a
-/// listener's own `Listening` event for the address it bound. Process-global:
-/// listeners run on the runtime's threads, not the test's.
 struct CaptureSubscriber {
     buf: Arc<Mutex<Vec<u8>>>,
 }
@@ -192,9 +126,6 @@ impl tracing::Subscriber for CaptureSubscriber {
     fn exit(&self, _span: &tracing::span::Id) {}
 }
 
-/// Install the capture subscriber and hand back its buffer. This file holds
-/// exactly one test, so no concurrent event can displace the subscriber and
-/// no other test's listener can be mistaken for one of this test's.
 fn capture_events() -> Arc<Mutex<Vec<u8>>> {
     let buf: Arc<Mutex<Vec<u8>>> = Arc::default();
     tracing::subscriber::set_global_default(CaptureSubscriber {
@@ -208,9 +139,6 @@ fn rendered(buf: &Arc<Mutex<Vec<u8>>>) -> String {
     String::from_utf8(buf.lock().unwrap().clone()).expect("every event renders as UTF-8")
 }
 
-/// Every address a listener has reported through its `Listening` event, in
-/// the order the events landed. The listener that bound the socket is the one
-/// that logs it, so the address is what it actually bound.
 fn listen_addrs(buf: &Arc<Mutex<Vec<u8>>>) -> Vec<String> {
     rendered(buf)
         .lines()
@@ -222,9 +150,6 @@ fn listen_addrs(buf: &Arc<Mutex<Vec<u8>>>) -> Vec<String> {
         .collect()
 }
 
-/// Wait, bounded, until `want` listeners have reported their address. A
-/// listener logs on its first poll, which the commit schedules, so the count
-/// is a commit effect and not a timer.
 async fn await_listen_addrs(buf: &Arc<Mutex<Vec<u8>>>, want: usize, phase: &str) -> Vec<String> {
     let deadline = Instant::now() + BUDGET;
     loop {
@@ -243,10 +168,6 @@ async fn await_listen_addrs(buf: &Arc<Mutex<Vec<u8>>>, want: usize, phase: &str)
     }
 }
 
-/// The address a listener bound, out of the addresses the log holds, keyed by
-/// the family the loader key names: the survivor binds `[::1]` and the
-/// responder `127.0.0.1`, so the two are told apart without an assumption
-/// about which task polled first.
 fn pick_addr(addrs: &[String], bracketed: bool) -> String {
     addrs
         .iter()
@@ -260,12 +181,6 @@ fn pick_addr(addrs: &[String], bracketed: bool) -> String {
         .clone()
 }
 
-// -- destinations ---------------------------------------------------------------------
-
-/// A test-owned TCP origin: it counts accepted connections, records every
-/// token it reads, and echoes each one back prefixed with `E:`. A distinct
-/// port per generation is what makes "which destination received the bytes"
-/// an exact question.
 struct Destination {
     port: u16,
     accepts: Arc<AtomicUsize>,
@@ -275,8 +190,6 @@ struct Destination {
 
 impl Destination {
     async fn bind() -> Self {
-        // A heavily port-binding suite can exhaust the loopback allocator;
-        // retry the bind, which is a host condition and not a failure here.
         let mut listener = None;
         for _ in 0..16 {
             match TcpListener::bind("127.0.0.1:0").await {
@@ -331,9 +244,6 @@ impl Destination {
     }
 }
 
-/// Read fixed-size tokens on one connection and echo each one. Any read or
-/// write error ends the handler, so a destination never panics on a client
-/// that gave up.
 async fn echo(mut stream: TcpStream, received: Arc<Mutex<Vec<[u8; TOKEN_LEN]>>>) {
     loop {
         let mut token = [0u8; TOKEN_LEN];
@@ -350,9 +260,6 @@ async fn echo(mut stream: TcpStream, received: Arc<Mutex<Vec<[u8; TOKEN_LEN]>>>)
     }
 }
 
-/// The whole routing ledger of a phase: which destination has accepted which
-/// session, and which tokens each has read. Asserting the ledger after every
-/// commit is what makes "which traffic follows which configuration" exact.
 fn ledger(destinations: &[(&str, &Destination)]) -> HashMap<String, (usize, Vec<[u8; TOKEN_LEN]>)> {
     destinations
         .iter()
@@ -368,11 +275,6 @@ fn ledger(destinations: &[(&str, &Destination)]) -> HashMap<String, (usize, Vec<
         .collect()
 }
 
-// -- clients --------------------------------------------------------------------------
-
-/// Open a session through a listener at `addr`, send `token`, and require its
-/// echo. Success means the bytes reached a destination and came back, so the
-/// caller attributes the session by which destination recorded the token.
 async fn open_session(addr: &str, token: [u8; TOKEN_LEN]) -> io::Result<TcpStream> {
     let mut stream = tokio::time::timeout(BUDGET, TcpStream::connect(addr))
         .await
@@ -394,7 +296,6 @@ async fn open_session(addr: &str, token: [u8; TOKEN_LEN]) -> io::Result<TcpStrea
     Ok(stream)
 }
 
-/// Send `token` through `addr` and require `destination` to record it.
 async fn relay_reaches(addr: &str, destination: &Destination, token: [u8; TOKEN_LEN]) {
     open_session(addr, token)
         .await
@@ -406,9 +307,6 @@ async fn relay_reaches(addr: &str, destination: &Destination, token: [u8; TOKEN_
     );
 }
 
-/// Wait, bounded, for a listener's socket to be gone: a retired listener
-/// refuses the connect. The window exists because the despawn is asynchronous,
-/// not because the assertion is allowed to be one.
 async fn await_refused(addr: &str, phase: &str) {
     let deadline = Instant::now() + BUDGET;
     loop {
@@ -424,8 +322,6 @@ async fn await_refused(addr: &str, phase: &str) {
     }
 }
 
-/// Wait, bounded, for a listener to accept a connection. The responder needs
-/// no handshake for this: its socket being open is the observable.
 async fn await_accepted(addr: &str, phase: &str) {
     let deadline = Instant::now() + BUDGET;
     loop {
@@ -440,9 +336,6 @@ async fn await_accepted(addr: &str, phase: &str) {
     }
 }
 
-// -- the runtime ----------------------------------------------------------------------
-
-/// A [`ReadConfig`] serving one config text, parsed per read.
 struct ConfigText(String);
 impl ReadConfig for ConfigText {
     type Config = ServerConfig;
@@ -452,8 +345,6 @@ impl ReadConfig for ConfigText {
     }
 }
 
-/// Spawn the session and retention actors, leaving them in the test's task
-/// set.
 fn spawn_process_actors(tasks: &mut Tasks) -> (SessionSpawner, RetentionActorSender) {
     let (session_spawner, mut session_rx) = SessionSpawner::channel();
     tasks.spawn(async move {
@@ -475,9 +366,6 @@ fn spawn_process_actors(tasks: &mut Tasks) -> (SessionSpawner, RetentionActorSen
     (session_spawner, retention)
 }
 
-/// The runtime every listener commits into, reading the connector
-/// configuration the test's own cell holds. The connector drivers get a task
-/// set of their own, so no later abort of a listener set can reach them.
 fn runtime(tasks: &mut Tasks, connector_config: ConnectorConfigReader) -> Runtime {
     let (session_spawner, retention) = spawn_process_actors(tasks);
     let mut connector_drivers: ServerTasks = JoinSet::new();
@@ -523,10 +411,6 @@ fn runtime(tasks: &mut Tasks, connector_config: ConnectorConfigReader) -> Runtim
     }
 }
 
-// -- configuration --------------------------------------------------------------------
-
-/// One access-server TCP listener: `listen_addr` is its loader key, so two
-/// entries of the same generation need distinct address strings.
 fn tcp_listener(listen_addr: &str, destination_port: u16) -> String {
     format!(
         "[[access_server.tcp_server]]\n\
@@ -536,11 +420,6 @@ fn tcp_listener(listen_addr: &str, destination_port: u16) -> String {
     )
 }
 
-/// The generation's access-server TCP listeners, in configuration order —
-/// which is the order `Loader::commit` applies them in — plus optionally a
-/// reverse-tunnel responder, and optionally an outbound bind address that
-/// makes this generation's connector configuration distinguishable from the
-/// previous one's.
 fn generation(note: &str, listeners: &[(&str, u16)], responder: bool, outbound_v4: bool) -> String {
     let mut out = format!(
         "# {note}\n\
@@ -561,8 +440,6 @@ fn generation(note: &str, listeners: &[(&str, u16)], responder: bool, outbound_v
     }
     out
 }
-
-// -- driving the production reload entry points ---------------------------------------
 
 async fn prepare(
     reader: &Arc<ConfigText>,
@@ -591,26 +468,6 @@ fn commit(
     commit_reload(tasks, loader, prepared, runtime, updater)
 }
 
-// -- the pin --------------------------------------------------------------------------
-
-/// A commit that loses a listener installs the new generation's globals,
-/// reports the lost update, and still applies every other op of the failed
-/// loader and every other loader — so the listener after the failed op adopts
-/// the new generation's destination, one the configuration added after it
-/// starts, and one the new configuration removed is retired.
-///
-/// Four commits of a scripted configuration:
-///
-/// 1. one listener (`DYING_KEY`), whose task the test owns;
-/// 2. a generation that keeps it and adds a surviving listener
-///    (`SURVIVING_KEY`) plus a reverse-tunnel responder;
-/// 3. a generation that re-points both access listeners, adds a third
-///    (`ADDED_KEY`), removes the responder, and changes the connector
-///    configuration's bind address — prepared while the dying listener is
-///    alive, committed after it is killed, so the access-server commit fails at
-///    its first step while the other loaders still commit;
-/// 4. the same configuration again, which must apply everything the failed
-///    commit left behind.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_commit_that_loses_a_listener_installs_the_globals_and_commits_every_other_listener() {
     let events = capture_events();
@@ -631,14 +488,9 @@ async fn a_commit_that_loses_a_listener_installs_the_globals_and_commits_every_o
         reverse_tunnel: ReverseTunnelLoader::new(),
     };
 
-    // The dying listener's task gets a set of its own, which is what lets the
-    // test kill exactly that listener and what a listener that died on its
-    // own leaves behind: a task set holding one task that has returned.
     let mut dying_tasks: ServerTasks = JoinSet::new();
-    // Every other listener task, and the responder's.
     let mut live_tasks: ServerTasks = JoinSet::new();
 
-    // -- generation 1: one listener --------------------------------------------------
     let reader = Arc::new(ConfigText(generation(
         "g1",
         &[(DYING_KEY, dying_old.port)],
@@ -670,7 +522,6 @@ async fn a_commit_that_loses_a_listener_installs_the_globals_and_commits_every_o
     let dying_addr = addrs[0].clone();
     relay_reaches(&dying_addr, &dying_old, token(1, 0)).await;
 
-    // -- generation 2: keep it, add the survivor and the responder -------------------
     let reader = Arc::new(ConfigText(generation(
         "g2",
         &[
@@ -699,15 +550,11 @@ async fn a_commit_that_loses_a_listener_installs_the_globals_and_commits_every_o
         3,
         "generation 2 adds exactly two listeners: the survivor and the responder"
     );
-    // The survivor's loader key is `[::1]:0`, so the address it binds and
-    // logs is the bracketed one; the responder binds `127.0.0.1`. Both are
-    // ephemeral, so the discriminator is the address family, never a port.
     let surviving_addr = pick_addr(&addrs[1..], true);
     let responder_addr = pick_addr(&addrs[1..], false);
     relay_reaches(&surviving_addr, &surviving_old, token(2, 0)).await;
     await_accepted(&responder_addr, "g2: the responder").await;
 
-    // -- generation 3: prepare, kill the listener, commit ---------------------------
     let reader = Arc::new(ConfigText(generation(
         "g3",
         &[
@@ -719,17 +566,12 @@ async fn a_commit_that_loses_a_listener_installs_the_globals_and_commits_every_o
         true,
     )));
     let prepared = prepare(&reader, &loader, &runtime, "g3").await;
-    // Preparation bound every socket it needs and touched nothing live; the
-    // dying listener is alive at this instant, which is what makes the commit
-    // build a handler replacement for it rather than a fresh listener.
     let listeners_before = listen_addrs(&events).len();
     assert_eq!(
         listeners_before, 3,
         "preparation must not start a listener: it binds sockets and spawns no task"
     );
 
-    // Kill it, and reap it, so its handler receiver is certainly dropped —
-    // the state a listener that died on an I/O error leaves behind.
     dying_tasks.abort_all();
     while dying_tasks.join_next().await.is_some() {}
 
@@ -753,8 +595,6 @@ async fn a_commit_that_loses_a_listener_installs_the_globals_and_commits_every_o
         "the reported failure must name what happened; got: {error}"
     );
 
-    // The globals are the new generation's: they are swapped before the
-    // listener commit, and nothing rolls them back.
     let pool_replaced = !Arc::ptr_eq(&*pool_before, &*pool_after);
     drop(pool_before);
     drop(pool_after);
@@ -772,20 +612,8 @@ async fn a_commit_that_loses_a_listener_installs_the_globals_and_commits_every_o
          configuration: the shared cell is written before the listener commit"
     );
 
-    // What the failed loader would have applied after the failed op is
-    // applied: the ops of one preparation are independent, so the failed
-    // replacement of the listener that died neither forfeits the replacement
-    // of the survivor that follows it nor the spawn of the listener the
-    // configuration added after both. The survivor comes first, because it is
-    // the content the failed op's own loader still had to deliver: it relays
-    // to the destination this generation named, and never to the one the
-    // previous generation named — the token, and the two separate
-    // destinations, are what say so.
     relay_reaches(&surviving_addr, &surviving_new, token(3, 0)).await;
 
-    // Exactly one listener starts here, so its position in the log is
-    // unambiguous, and its server was bound during preparation and carries its
-    // destination itself, so it relays as soon as it is spawned.
     let addrs = await_listen_addrs(&events, listeners_before + 1, "g3: the added listener").await;
     assert_eq!(
         addrs.len(),
@@ -795,21 +623,14 @@ async fn a_commit_that_loses_a_listener_installs_the_globals_and_commits_every_o
     let added_addr = addrs[listeners_before].clone();
     relay_reaches(&added_addr, &added, token(3, 1)).await;
 
-    // The dying listener is gone: its socket is closed.
     await_refused(&dying_addr, "g3: the listener that died").await;
 
-    // The listener the new configuration removed is retired: the responder's
-    // loader is committed even though access_server's failed, and retirement
-    // runs even inside a loader whose own commit failed.
     await_refused(
         &responder_addr,
         "g3: the responder the configuration removed",
     )
     .await;
 
-    // Exactly the destinations this generation named were reached: the
-    // survivor's replacement and the added listener's spawn took their
-    // sessions, and the listener that died took none.
     assert!(
         !surviving_old.saw(&token(3, 0)),
         "the surviving listener stayed on the previous generation's handler instead of adopting \
@@ -826,7 +647,6 @@ async fn a_commit_that_loses_a_listener_installs_the_globals_and_commits_every_o
          it, or the listener that died relayed to one of them"
     );
 
-    // -- generation 4: the same configuration again, committed ----------------------
     let reader = Arc::new(ConfigText(generation(
         "g4",
         &[
@@ -860,30 +680,18 @@ async fn a_commit_that_loses_a_listener_installs_the_globals_and_commits_every_o
          listener the failed commit added is already serving"
     );
 
-    // The one address generation 4 starts is the re-spawned listener, and it
-    // relays to the destination this configuration names for its key — never to
-    // the one the listener that died was serving. The address the failed commit
-    // started still serves the destination it was bound with.
     let respawned_addr = addrs[listeners_before + 1].clone();
     relay_reaches(&respawned_addr, &dying_new, token(4, 0)).await;
     relay_reaches(&added_addr, &added, token(4, 1)).await;
 
-    // The survivor's handler is re-applied to the destination it adopted in
-    // generation 3, and it still relays there.
     relay_reaches(&surviving_addr, &surviving_new, token(4, 2)).await;
 
-    // ...and the listener the previous configuration had asked to remove is
-    // still retired, not resurrected by the commit that applies the rest.
     await_refused(
         &responder_addr,
         "g4: the responder the configuration removed",
     )
     .await;
 
-    // The ledger, exactly: every destination accepted the sessions that were
-    // routed to it and no others, so no session was diverted to a destination
-    // its generation did not name, and no listener kept a handler its
-    // generation did not name.
     let expected: HashMap<String, (usize, Vec<[u8; TOKEN_LEN]>)> = HashMap::from([
         ("dying_old".to_owned(), (1, vec![token(1, 0)])),
         ("dying_new".to_owned(), (1, vec![token(4, 0)])),

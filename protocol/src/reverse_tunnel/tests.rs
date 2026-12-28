@@ -48,22 +48,8 @@ use crate::stream_proto::connect::build_concrete_stream_connector_table;
 /// Actively-polled scope of test-owned background tasks. The test body
 /// runs through [`TestScope::run`], which races it against `join_next()`
 /// on the scope, so a background task that panics fails the test
-/// immediately instead of being observed only when the scope is dropped.
-/// A `spawn_required` actor completing before the body does is equally a
-/// failure (the wrapper turns the completion into a panic); tasks that
-/// end normally are drained silently (e.g. the origin server finishing
-/// its single accept). Dropping the scope remains the abort backstop for
-/// tasks still running when the body completes.
 struct TestScope {
     tasks: JoinSet<()>,
-    /// Handles the scope's required actors depend on, held for the scope's
-    /// whole life. The mux connector drivers, the retention actor and the
-    /// session spawner all end when the runtime's last handle drops, and a test
-    /// body owns a handle of its own (it moves the runtime into the builder or
-    /// prepare it is testing). Without a handle here, a body that drops its own
-    /// ends those actors, and whether `run` observes the end before the body
-    /// returns is a scheduling race. Holding one here keeps the required-actor
-    /// check a property of the actors alone.
     kept: Vec<Box<dyn std::any::Any>>,
 }
 impl TestScope {
@@ -83,8 +69,6 @@ impl TestScope {
     /// Spawn a long-lived actor that must stay alive for the whole
     /// [`TestScope::run`] body (runtime actors, the responder server,
     /// the initiator). A normal completion while the body is still
-    /// running panics the test with a message naming the task; a panic
-    /// inside the future propagates unchanged.
     fn spawn_required(
         &mut self,
         name: &'static str,
@@ -104,15 +88,10 @@ impl TestScope {
                     // A background task exited before the body. Re-raise
                     // any panic it surfaced immediately; a normal
                     // completion is a legitimate shutdown (e.g. the
-                    // origin server finishing its single accept) and is
-                    // drained silently.
                     let joined = joined.expect("background task exists");
                     joined.unwrap();
                 }
                 value = &mut body => {
-                    // The body completed. Drain tasks that exited in the
-                    // same poll cycle so a required actor that ended
-                    // right as the body finished still fails the test.
                     while let Some(joined) = self.tasks.try_join_next() {
                         joined.unwrap();
                     }
@@ -340,7 +319,6 @@ async fn origin(tasks: &mut TestScope) -> SocketAddr {
     // Transient actor: it handles ONE ping/pong exchange and then
     // completes mid-body, so it is a plain spawn (a normal completion is
     // drained silently) rather than `spawn_required`; a panic inside
-    // still fails the test through the scope's join reaping.
     tasks.spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut request = [0; 4];
@@ -675,9 +653,6 @@ async fn rtp_reverse_tunnel_is_a_later_udp_hop_with_per_hop_payload_encryption()
 /// A probe over a reverse tunnel on the rtp mux transport, driven through
 /// the production [`probe_rtt`], must close the echo flow promptly once
 /// its write half is shut down: the tunnel's mux stream propagates the
-/// clean EOF to the initiator's echo flow, whose response writer closes,
-/// observed as a clean EOF on the probe's read half and reported through
-/// the flow-completion signal rather than a fixed sleep.
 #[tokio::test(flavor = "multi_thread")]
 async fn rtp_reverse_tunnel_probe_closes_the_flow_promptly() {
     let mut scope = TestScope::new();
@@ -727,17 +702,12 @@ async fn rtp_reverse_tunnel_probe_closes_the_flow_promptly() {
             .unwrap();
             assert!(rtt > Duration::ZERO);
             assert!(rtt < Duration::from_secs(1));
-            // The teardown epilog is owned by the caller: spawn it into a
-            // scoped JoinSet, as `probe_task` does in production, so the
-            // flow's end is observed and reported.
             let mut epilogs = tokio::task::JoinSet::new();
             if let Some(fut) = probe_epilog.fut {
                 epilogs.spawn(fut);
             }
             let mut flow_end = probe_epilog.end;
 
-            // Await the actual flow termination: the completion signal must
-            // report a clean EOF well under the safety timeout.
             let end = tokio::time::timeout(Duration::from_secs(3), async {
                 loop {
                     let value = *flow_end.borrow_and_update();
@@ -856,7 +826,6 @@ async fn rtp_reverse_tunnel_is_a_named_proxy_hop() {
 /// A clock that follows tokio's (paused) virtual time, so a task driven under
 /// `start_paused` observes the same advance that `tokio::time::sleep`
 /// produces. Lets the reconnect loop's session-stability boundary be placed
-/// at an exact virtual instant instead of a real 30-second wait.
 #[derive(Debug)]
 struct VirtualClock {
     base: std::time::Instant,
@@ -879,9 +848,6 @@ impl common::clock::Clock for VirtualClock {
 /// The reconnect loop folds each session's measured stability into the backoff
 /// at its `on_session_ended` call site, using the injected clock. Two short
 /// sessions grow the backoff (250ms, then 500ms); a stable third session must
-/// reset it, so the wait before the fourth session is the initial 250ms again.
-/// Removing the call (or mis-guarding its `>=` stability check) leaves the
-/// grown backoff in place, and the fourth session's start instant moves.
 #[tokio::test(start_paused = true)]
 async fn a_stable_session_resets_the_reconnect_backoff_at_the_serve_call_site() {
     use std::sync::Mutex;
@@ -915,8 +881,6 @@ async fn a_stable_session_resets_the_reconnect_backoff_at_the_serve_call_site() 
                 calls += 1;
                 starts.lock().unwrap().push(clock.now());
                 if index == 3 {
-                    // End the loop by dropping the replacement channel after the
-                    // fourth session has started.
                     drop(tx.take());
                 }
                 let stable = index == 2;
@@ -958,7 +922,6 @@ async fn a_stable_session_resets_the_reconnect_backoff_at_the_serve_call_site() 
 /// A raw (non-initiator) client proves the responder validates the
 /// registration request before it registers anything: an unsupported wire
 /// version and an invalid tunnel name are each rejected with their own
-/// `RegisterError` and no mux session is started.
 #[tokio::test(flavor = "multi_thread")]
 async fn responder_rejects_an_unsupported_version_and_an_invalid_name() {
     use super::wire::{REGISTER_VERSION, RegisterError, RegisterRequest, RegisterResponse};
@@ -1123,8 +1086,6 @@ async fn prepare_reports_duplicate_keys_and_binds_both_responder_transports() {
 /// A minimal `tracing::Subscriber` that renders every event's fields to an
 /// in-memory buffer, so a test can assert the *content* of the responder's
 /// `warn!` output (which path a failed session took) instead of only
-/// counting outcomes. Installed as the thread-local default; a current-thread
-/// test runtime shares it with every spawned task.
 #[derive(Default)]
 struct CaptureVisitor {
     parts: Vec<String>,
@@ -1197,7 +1158,6 @@ fn rendered_revtun() -> String {
 /// The reconnect loop replaces its handler when a replacement arrives while a
 /// session is running or while the backoff is being waited out, and returns
 /// `Ok` when the replacement channel closes mid-session. Each step is
-/// observed through the *next* session's reported handler name.
 #[tokio::test(start_paused = true)]
 async fn the_reconnect_loop_swaps_the_handler_mid_session_and_mid_backoff() {
     use super::initiator::serve_initiator_session_loop;
@@ -1208,8 +1168,6 @@ async fn the_reconnect_loop_swaps_the_handler_mid_session_and_mid_backoff() {
     let session_log: Arc<std::sync::Mutex<Vec<Arc<str>>>> = Arc::default();
     let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel::<Arc<str>>();
     let (release_tx, release_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-    // Sessions run sequentially; the single release receiver is shared under
-    // a mutex so each session can await its own release signal.
     let release_rx = std::sync::Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
     let clock = Arc::new(VirtualClock::new());
     let (tx, rx) = loading::replace_conn_handler_channel();
@@ -1245,8 +1203,6 @@ async fn the_reconnect_loop_swaps_the_handler_mid_session_and_mid_backoff() {
         .await
         .unwrap();
     });
-    // Session 0 (handler a) starts; a replacement arrives while the session
-    // is still running -> the select's replacement arm swaps the handler.
     let first = started_rx.recv().await.expect("session 0 must start");
     assert_eq!(&*first, "private-a");
     let handler_b = initiator_handler(
@@ -1265,8 +1221,6 @@ async fn the_reconnect_loop_swaps_the_handler_mid_session_and_mid_backoff() {
         &*second, "private-b",
         "the mid-session replacement must swap the handler"
     );
-    // End session 1: the loop enters its backoff wait, where a second
-    // replacement is consumed by the backoff select's replacement arm.
     release_tx.send(()).unwrap();
     let handler_c = initiator_handler(
         "private-c",
@@ -1284,8 +1238,6 @@ async fn the_reconnect_loop_swaps_the_handler_mid_session_and_mid_backoff() {
         &*third, "private-c",
         "the backoff-period replacement must swap the handler"
     );
-    // Closing the channel while a session runs makes the loop's session
-    // select return `Ok` through its replacement-error arm.
     drop(run);
     drop(tx);
     timeout_join(&mut tasks).await;
@@ -1310,9 +1262,6 @@ async fn timeout_join(tasks: &mut tokio::task::JoinSet<()>) {
 /// Committing a prepared reverse-tunnel config through the loader pipeline
 /// spawns every serve task, and a second prepare+commit on the live loaders
 /// produces *replacements* rather than new tasks: the existing TCP/RTP
-/// responders swap their handlers through the serve loop's replacement
-/// select, the initiator's reconnect loop accepts its replacement,
-/// and dropping the loader closes the channels so every serve task returns.
 #[tokio::test(flavor = "current_thread")]
 async fn loader_commit_spawns_then_replaces_servers_and_shuts_down() {
     let mut scope = TestScope::new();
@@ -1346,7 +1295,6 @@ async fn loader_commit_spawns_then_replaces_servers_and_shuts_down() {
     };
     let mut loader = ReverseTunnelLoader::default();
     let mut tasks = tokio::task::JoinSet::new();
-    // First commit spawns one task per configured tunnel.
     let prepared = prepare(make_config(), &loader.snapshot(), runtime.clone())
         .await
         .unwrap();
@@ -1356,12 +1304,9 @@ async fn loader_commit_spawns_then_replaces_servers_and_shuts_down() {
         3,
         "one serve task per initiator/responder config"
     );
-    // Let the serve loops observe the spawned listeners before replacing.
     for _ in 0..20 {
         tokio::task::yield_now().await;
     }
-    // Second prepare+commit produces replacements (no new spawns): every
-    // live listener swaps its handler through its own replacement select.
     let prepared2 = prepare(make_config(), &loader.snapshot(), runtime)
         .await
         .unwrap();
@@ -1375,8 +1320,6 @@ async fn loader_commit_spawns_then_replaces_servers_and_shuts_down() {
         rendered.contains("Connection handler set"),
         "the serve loops must apply the replacement handler:\n{rendered}"
     );
-    // Dropping the loader closes every replacement channel; each serve task
-    // then returns `Ok` through its shutdown path.
     drop(loader);
     let mut completed = 0;
     let done = tokio::time::timeout(Duration::from_secs(10), async {
@@ -1397,7 +1340,6 @@ async fn a_responder_bind_failure_is_reported_by_prepare() {
     let mut scope = TestScope::new();
     let (runtime, _session_spawner) = test_runtime(&mut scope).await;
     // Occupy a loopback port deterministically (the rtpmux transport binds a
-    // UDP socket), then try to prepare a responder on exactly that address.
     let occupant = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let occupied = occupant.local_addr().unwrap();
     let (_free_interactive, free_bulk) = free_udp_port_pair();
@@ -1435,13 +1377,6 @@ async fn a_responder_bind_failure_is_reported_by_prepare() {
 /// The scope holds a handle to the runtime the required actors watch — the mux
 /// connector drivers, the retention actor and the session spawner all end when
 /// the last runtime handle drops — so a body that drops the runtime it was
-/// handed releases only its own handle and no required actor is released.
-///
-/// The stage after the drop is what makes this decisive: a released actor is
-/// given time to reach the scope, so a runtime the scope fails to hold would
-/// fail here on every run — the drivers as `ConnectorExited`, the retention
-/// actor as an early exit — instead of on the runs where the scheduler beats
-/// the body's return.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_scope_holds_the_runtime_its_required_actors_watch() {
     let mut scope = TestScope::new();

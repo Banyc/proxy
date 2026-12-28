@@ -248,7 +248,6 @@ impl Default for ReverseTunnelLoader {
 /// An immutable snapshot of the live [`ReverseTunnelLoader`]s, taken by
 /// [`ReverseTunnelLoader::snapshot`] for preparation. It can resolve and
 /// bind builders against the live listener set, but it cannot commit —
-/// replacement authority stays with the single owning loader.
 pub struct ReverseTunnelLoaderSnapshot {
     initiator: loading::LoaderSnapshot<super::ReverseTunnelInitiatorHandler>,
     responder: HashMap<&'static str, loading::LoaderSnapshot<ReverseTunnelResponderHandler>>,

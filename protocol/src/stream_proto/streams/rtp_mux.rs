@@ -35,11 +35,8 @@ pub struct RtpMuxListenerProtocolConfig {
     pub listen_host: Arc<str>,
     pub header_key: tokio_chacha20::config::ConfigBuilder,
     pub payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
-    /// The two explicit rtp_mux ports; both are required and non-zero.
     pub ports: RtpMuxPorts,
-    /// Opt into the eight-zero-byte obfuscation nonce prefix for this
-    /// listener's writers (probes included). Default false keeps full random
-    /// 24-byte nonces.
+    /// Eight-zero-byte obfuscation nonce prefix for this listener.
     #[serde(default)]
     pub zero_nonce_prefix: bool,
 }

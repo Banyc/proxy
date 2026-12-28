@@ -33,13 +33,8 @@ pub(crate) const INITIAL_RECONNECT_DELAY: Duration = Duration::from_millis(250);
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
 pub(crate) const STABLE_SESSION: Duration = Duration::from_secs(30);
 
-/// The reconnect-delay policy for the initiator's serve loop. A session
-/// that stayed up for at least [`STABLE_SESSION`] proves the responder is
-/// reachable, so the next reconnect starts again from
-/// [`INITIAL_RECONNECT_DELAY`]; a shorter session keeps doubling the delay
-/// (saturating at [`MAX_RECONNECT_DELAY`]). Extracted from the loop so the
-/// stability boundary and the doubling/cap can be pinned without real
-/// session timing.
+/// Reconnect backoff: a session lasting at least [`STABLE_SESSION`] resets
+/// the delay; shorter sessions double it up to [`MAX_RECONNECT_DELAY`].
 #[derive(Debug)]
 struct ReconnectBackoff {
     delay: Duration,
@@ -121,10 +116,8 @@ impl loading::Serve for ReverseTunnelInitiator {
     }
 }
 
-/// The reconnect loop: run a session, fold its measured stability into the
-/// backoff, then wait out the backoff while still accepting a replacement
-/// handler. Extracted from [`loading::Serve::serve`] so a test can supply the
-/// session future and drive the `on_session_ended` call site directly.
+/// Run sessions, folding measured stability into the backoff while accepting
+/// replacement handlers.
 pub(crate) async fn serve_initiator_session_loop<F>(
     handler: ReverseTunnelInitiatorHandler,
     clock: Arc<dyn Clock>,
@@ -230,10 +223,7 @@ fn dispatch_tunnel_flow(
     }
 }
 
-/// The mux flow handler for a reverse-tunnel session: dispatches accepted
-/// streams to the initiator's stream/UDP proxy handlers exactly like the
-/// mux proxy listeners do, so the wire format is identical on every mux
-/// transport.
+/// Dispatch reverse-tunnel streams/UDP flows to the initiator's proxy handlers.
 #[derive(Debug)]
 struct TunnelMuxFlowHandler {
     stream: Arc<StreamProxyConnHandler>,
@@ -343,10 +333,8 @@ impl loading::ReloadIdentity for ReverseTunnelInitiatorBuilder {
 mod tests {
     use super::*;
 
-    /// A session that lasted at least `STABLE_SESSION` must reset the delay
-    /// to the initial value; one that lasted even a nanosecond less must
-    /// keep the grown delay. This is the only place the stability boundary
-    /// (`>=`) is observable without a real 30-second session.
+    /// A session at `STABLE_SESSION` resets the delay; one nanosecond less
+    /// keeps the grown delay.
     #[test]
     fn a_stable_session_resets_the_backoff_and_a_shorter_one_does_not() {
         let mut backoff = ReconnectBackoff::new();

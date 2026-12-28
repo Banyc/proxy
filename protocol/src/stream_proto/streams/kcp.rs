@@ -412,11 +412,8 @@ mod tests {
         drop(accept_tasks);
     }
 
-    /// A listener bound to `0.0.0.0` reports `0.0.0.0:<port>` as its
-    /// address. Dialing that verbatim names no host and fails (macOS
-    /// refuses UDP to `0.0.0.0` with `EHOSTUNREACH`), so the connector must
-    /// canonicalize an unspecified dial address to the matching loopback
-    /// address, exactly as the RTP transport does.
+    /// Dialing an unspecified listener address canonicalizes to loopback
+    /// (macOS refuses UDP to `0.0.0.0` with `EHOSTUNREACH`).
     #[tokio::test(flavor = "multi_thread")]
     async fn an_unspecified_dial_address_reaches_the_bound_listener() {
         let listener = KcpListener::bind(fast_kcp_config(), "0.0.0.0:0")
@@ -440,7 +437,6 @@ mod tests {
             })
             .0,
         );
-        // Dial the exact address the listener reported (unspecified).
         let mut stream = connector
             .connect(
                 listen_addr,

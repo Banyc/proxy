@@ -1,23 +1,6 @@
 //! Pins that the proxy-server and reverse-tunnel reload commits attempt every
 //! *kind*, not only the kinds before the first listener that died.
 //!
-//! `ProxyServerLoader::commit` commits seven independent kinds (tcp, tcp-mux,
-//! udp, kcp, mptcp, rtp, rtp-mux) and `ReverseTunnelLoader::commit` commits
-//! three (initiator, tcp responder, rtp responder). Each kind is its own
-//! `common::loading::Loader`, so a listener that dies in an earlier kind must
-//! not suppress a kind whose listeners are healthy and whose commit cannot
-//! fail. The kinds' later entries speak their own wire protocols, so what this
-//! test reads is the *commit effect*: after a commit whose first kind lost its
-//! listener, the later kinds' listener tasks are still spawned into the
-//! server's task set. (The access-server kinds, which relay plain TCP and UDP,
-//! are pinned end-to-end by destination in `access_server_reload_kinds.rs`.)
-//!
-//! Each loader is driven through its real `prepare` / `Loader::commit` entry
-//! points: generation 1 installs the first kind's listener alone, generation 2
-//! prepares the first kind (alive, so its op is a *replacement*) together with
-//! the later kinds (new, so their ops are *spawns*), then aborts the first
-//! kind's task before committing. One task set holds the first kind's task and
-//! another holds the later kinds', so exactly one listener dies.
 
 use std::sync::Arc;
 
@@ -188,7 +171,6 @@ fn reverse_tunnel_config(tcp_responder: bool, rtp_responder: bool) -> ReverseTun
 /// A proxy-server commit whose first kind (`tcp_server`) loses its listener
 /// still commits the kinds after it: the `tcp_mux_server` and `udp_server`
 /// listeners are spawned. Reverting the aggregate back to a `?` chain leaves
-/// both unspawned.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_proxy_server_kind_does_not_suppress_the_kinds_after_it() {
     let mut tasks: Tasks = JoinSet::new();
@@ -196,8 +178,6 @@ async fn a_failed_proxy_server_kind_does_not_suppress_the_kinds_after_it() {
     let mut loader = ProxyServerLoader::new();
     let mut dying_tasks: ServerTasks = JoinSet::new();
 
-    // Generation 1: the first kind's listener alone, so its task can be killed
-    // without touching the later kinds.
     let snapshot = loader.snapshot();
     let prepared = proxy_server::prepare(
         proxy_config(true, false, false),
@@ -216,8 +196,6 @@ async fn a_failed_proxy_server_kind_does_not_suppress_the_kinds_after_it() {
         "generation 1 spawns exactly one listener task, so the abort kills exactly the first kind"
     );
 
-    // Generation 2: the first kind (a replacement) plus the two later kinds
-    // (spawns). Prepare while the first kind is alive, then kill it.
     let snapshot = loader.snapshot();
     let prepared = proxy_server::prepare(
         proxy_config(true, true, true),
@@ -258,7 +236,6 @@ async fn a_failed_reverse_tunnel_kind_does_not_suppress_the_kind_after_it() {
     let mut loader = ReverseTunnelLoader::new();
     let mut dying_tasks: ServerTasks = JoinSet::new();
 
-    // Generation 1: the tcp responder alone.
     let snapshot = loader.snapshot();
     let prepared = reverse_tunnel::prepare(
         reverse_tunnel_config(true, false),
@@ -277,8 +254,6 @@ async fn a_failed_reverse_tunnel_kind_does_not_suppress_the_kind_after_it() {
          responder"
     );
 
-    // Generation 2: the tcp responder (a replacement) plus the rtp responder
-    // (a spawn). Prepare while the tcp responder is alive, then kill it.
     let snapshot = loader.snapshot();
     let prepared = reverse_tunnel::prepare(
         reverse_tunnel_config(true, true),

@@ -108,9 +108,6 @@ mod tests {
 
     fn stream_context(scope: &mut TestRuntimeScope) -> StreamRuntime {
         let connector_reset = ConnectorResetSignal(Notify::new());
-        // Test-owned connector-driver reaper. The connector drivers run the
-        // per-protocol connector loops (e.g. rtp_mux, tcp_mux) and are reaped
-        // here for the lifetime of the test runtime.
         let mut connector_drivers = tokio::task::JoinSet::new();
         let connector_config = connector_config_cell(ConnectorConfig::default()).0;
         let udp_connector = UdpConnector::new(connector_config.clone());
@@ -123,8 +120,6 @@ mod tests {
         ));
         scope.spawn_required(async move {
             while let Some(result) = connector_drivers.join_next().await {
-                // Unwrap both the `JoinError` and the driver's own result: a
-                // dead connector driver must fail the test.
                 result
                     .expect("connector driver panicked")
                     .expect("connector driver failed");
@@ -368,10 +363,6 @@ mod tests {
             let mut join_set = tokio::task::JoinSet::new();
             let mut accepted = 0;
             while accepted < accepts {
-                // Race accepting against the in-flight handlers so a panicked
-                // handler surfaces immediately instead of being parked until
-                // all accepts are done. Only the accept arm counts towards
-                // `accepts`; handler completions never skip a connection.
                 tokio::select! {
                     accepted_conn = listener.accept() => {
                         let (mut stream, _) = accepted_conn.unwrap();
@@ -391,7 +382,6 @@ mod tests {
                     }
                 }
             }
-            // All accepts done; drain the remaining handlers.
             while let Some(result) = join_set.join_next().await {
                 result.unwrap();
             }
@@ -479,23 +469,19 @@ mod tests {
         let mut scope = TestRuntimeScope::new();
         let stream_context = stream_context(&mut scope);
 
-        // Start proxy servers
         let addr = Arc::from("0.0.0.0:0");
         let proxy_1_config = spawn_proxy(&mut scope, &addr, ConcreteStreamType::Tcp).await;
         let proxy_2_config = spawn_proxy(&mut scope, &addr, ConcreteStreamType::Tcp).await;
         let proxy_3_config = spawn_proxy(&mut scope, &addr, ConcreteStreamType::Tcp).await;
         let proxies = vec![proxy_1_config, proxy_2_config, proxy_3_config];
 
-        // Message to send
         let req_msg = b"hello world";
         let resp_msg = b"goodbye world";
 
-        // Start greet server
         let greet_addr = spawn_greet(&mut scope, "[::]:0", req_msg, resp_msg, 1).await;
 
         scope
             .run(async {
-                // Connect to proxy server
                 let ConnAndAddr { mut stream, .. } = tokio::time::timeout(
                     Duration::from_secs(30),
                     establish(&proxies, greet_addr, &stream_context),
@@ -504,13 +490,10 @@ mod tests {
                 .expect("timed out establishing the proxy session")
                 .unwrap();
 
-                // Send message
                 stream.write_all(req_msg).await.unwrap();
 
-                // Read response
                 read_response(&mut stream, resp_msg).await.unwrap();
 
-                // Trace
                 let rtt = tokio::time::timeout(
                     Duration::from_secs(30),
                     probe_rtt(&proxies, &stream_context),
@@ -564,15 +547,10 @@ mod tests {
     /// The payload key is part of the hop's relay contract: a client that
     /// encrypts each hop's payload with a key the hop does not hold must not
     /// get its bytes relayed byte-exactly. `multiple_payload_keys_layer_each_stream_hop`
-    /// pins that a correctly keyed encrypted chain relays; this pins that the
-    /// key participates at all — with payload encryption disabled on both
-    /// sides the round trip would succeed and this test would fail.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_mismatched_payload_key_does_not_relay_byte_exactly() {
         let mut scope = TestRuntimeScope::new();
         let stream_context = stream_context(&mut scope);
-        // The hop's payload key is random; the client is handed a different
-        // one, so the two sides cannot agree on the payload cipher.
         let hop = spawn_encrypted_proxy(
             &mut scope,
             &Arc::from("127.0.0.1:0"),
@@ -580,8 +558,6 @@ mod tests {
         )
         .await;
         let mismatched = hop.with_payload_crypto(Some(create_random_crypto()));
-        // A destination that echoes whatever it receives, asserting nothing:
-        // a mismatched key delivers garbage, not the request.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let destination = RouteAddr::from_parts(
             ConcreteStreamType::Tcp.to_string(),
@@ -629,10 +605,6 @@ mod tests {
                 .expect("timed out establishing the mismatched-key session")
                 .unwrap();
                 stream.write_all(request).await.unwrap();
-                // Every outcome except a byte-exact echo is a pass: the
-                // mismatch may close the relay, corrupt the bytes, or surface
-                // nothing at all. Only a faithful echo means the payload key
-                // was ignored.
                 let mut echoed = vec![0u8; request.len()];
                 match tokio::time::timeout(Duration::from_secs(10), stream.read_exact(&mut echoed))
                     .await
@@ -694,19 +666,16 @@ mod tests {
         let mut scope = TestRuntimeScope::new();
         let stream_context = stream_context(&mut scope);
 
-        // Start proxy servers
         let addr = Arc::from("0.0.0.0:0");
         let proxy_1_config = spawn_proxy(&mut scope, &addr, ConcreteStreamType::Tcp).await;
         let proxy_2_config = spawn_proxy(&mut scope, &addr, ConcreteStreamType::Tcp).await;
         let proxies = vec![proxy_1_config, proxy_2_config];
 
-        // Message to send
         let req_msg = b"hello world";
         let resp_msg = b"goodbye world";
 
         let clients = 2;
 
-        // Start greet server
         let greet_addr = spawn_greet(&mut scope, "[::]:0", req_msg, resp_msg, clients).await;
 
         scope
@@ -718,7 +687,6 @@ mod tests {
                     let greet_addr = greet_addr.clone();
                     let stream_context = stream_context.clone();
                     handles.spawn(async move {
-                        // Connect to proxy server
                         let ConnAndAddr { mut stream, .. } = tokio::time::timeout(
                             Duration::from_secs(30),
                             establish(&proxies, greet_addr, &stream_context),
@@ -727,10 +695,8 @@ mod tests {
                         .expect("timed out establishing the proxy session")
                         .unwrap();
 
-                        // Send message
                         stream.write_all(req_msg).await.unwrap();
 
-                        // Read response
                         read_response(&mut stream, resp_msg).await.unwrap();
                     });
                 }
@@ -776,7 +742,6 @@ mod tests {
         let mut scope = TestRuntimeScope::new();
         let stream_context = stream_context(&mut scope);
 
-        // Start proxy servers
         let mut proxies = Vec::new();
         let addr = Arc::from("0.0.0.0:0");
         for _ in 0..STRESS_CHAINS {
@@ -784,11 +749,9 @@ mod tests {
             proxies.push(proxy_config);
         }
 
-        // Message to send
         let req_msg = b"hello world";
         let resp_msg = b"goodbye world";
 
-        // Start greet server
         let greet_addr = spawn_greet(&mut scope, "[::]:0", req_msg, resp_msg, usize::MAX).await;
 
         scope
@@ -802,7 +765,6 @@ mod tests {
                     handles.spawn(async move {
                         for _ in 0..STRESS_SERIAL {
                             let greet_addr = greet_addr.clone();
-                            // Connect to proxy server
                             let ConnAndAddr { mut stream, .. } = tokio::time::timeout(
                                 Duration::from_secs(30),
                                 establish(&proxies, greet_addr, &stream_context),
@@ -811,10 +773,8 @@ mod tests {
                             .expect("timed out establishing the proxy session")
                             .unwrap();
 
-                            // Send message
                             stream.write_all(req_msg).await.unwrap();
 
-                            // Read response
                             read_response(&mut stream, resp_msg).await.unwrap();
                         }
                     });
@@ -836,7 +796,6 @@ mod tests {
         let mut scope = TestRuntimeScope::new();
         let stream_context = stream_context(&mut scope);
 
-        // Start proxy servers
         let mut proxies = Vec::new();
         let addr = Arc::from("0.0.0.0:0");
         for _ in 0..STRESS_CHAINS {
@@ -844,7 +803,6 @@ mod tests {
             proxies.push(proxy_config);
         }
 
-        // Local TCP receiver: reads exactly TOTAL_BYTES then sends 1-byte ack
         const TOTAL_BYTES: usize = 32 * 1024 * 1024;
         const CHUNK: usize = 64 * 1024;
 
@@ -869,7 +827,6 @@ mod tests {
 
         scope
             .run(async {
-                // Establish a single stream through the proxy chain
                 let ConnAndAddr { mut stream, .. } = tokio::time::timeout(
                     Duration::from_secs(30),
                     establish(&proxies, receiver_greet_addr, &stream_context),
@@ -878,7 +835,6 @@ mod tests {
                 .expect("timed out establishing the proxy session")
                 .unwrap();
 
-                // Send TOTAL_BYTES in CHUNK-sized chunks
                 let chunk = vec![0u8; CHUNK];
                 let start = Instant::now();
                 let mut sent = 0usize;
@@ -887,7 +843,6 @@ mod tests {
                     stream.write_all(&chunk[..want]).await.unwrap();
                     sent += want;
                 }
-                // Wait for the 1-byte ack from the receiver
                 let mut ack = [0u8; 1];
                 stream.read_exact(&mut ack).await.unwrap();
                 let elapsed = start.elapsed();
@@ -903,9 +858,6 @@ mod tests {
     /// Every hop of a chain is on the path, and each hop enforces its own
     /// egress policy: here the first two hops permit loopback and only the
     /// last one refuses it, so the refusal can only have come from the third
-    /// hop. A client that silently used the first hop alone — dropping the
-    /// rest of the chain — would reach the loopback destination and read its
-    /// echoed reply instead.
     #[tokio::test(flavor = "multi_thread")]
     async fn every_hop_of_a_stream_chain_is_on_the_path() {
         let mut scope = TestRuntimeScope::new();
@@ -917,8 +869,6 @@ mod tests {
         let req_msg = b"hello world";
         let resp_msg = b"goodbye world";
         let greet_addr = spawn_greet(&mut scope, "[::]:0", req_msg, resp_msg, 1).await;
-        // The greet server listens on the unspecified address; its port on
-        // loopback is the destination the last hop must refuse.
         let loopback: RouteAddr = RouteAddr::from_parts(
             ConcreteStreamType::Tcp.to_string(),
             std::net::SocketAddr::new(
@@ -942,10 +892,6 @@ mod tests {
     /// A relay request header is authenticated once. The proxy validates every
     /// connection's header against the runtime's one replay validator, so the
     /// nonce of a header that has already been served is spent: replaying the
-    /// captured header verbatim on a second connection must be refused, not
-    /// relayed to the destination. A proxy that built a fresh validator per
-    /// connection (or skipped validation) would serve the replay and this test
-    /// would read the destination's echo.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_replayed_stream_request_header_is_refused() {
         let mut scope = TestRuntimeScope::new();
@@ -960,9 +906,6 @@ mod tests {
             ref other => panic!("unexpected proxy address {other:?}"),
         };
 
-        // A destination that counts every connection it serves and echoes what
-        // it is sent, so a relayed replay shows up both as a second connection
-        // and as echoed bytes.
         let served = Arc::new(AtomicUsize::new(0));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let destination = RouteAddr::from_parts(
@@ -971,8 +914,6 @@ mod tests {
         );
         let serving = Arc::clone(&served);
         scope.spawn_session(async move {
-            // Serve connections concurrently: a relayed replay must be able to
-            // reach the destination while the control connection is still up.
             let mut handlers = tokio::task::JoinSet::new();
             loop {
                 tokio::select! {
@@ -1005,8 +946,6 @@ mod tests {
             }
         });
 
-        // The relay request header, encoded exactly once by the production
-        // encoder: its nonce is the token that must be spent after one use.
         let header_bytes = {
             let mut pairs = common::route::convert_proxies_to_header_crypto_pairs(
                 std::slice::from_ref(&proxy_config),
@@ -1024,8 +963,6 @@ mod tests {
             .unwrap();
             encoded
         };
-        // A fresh preamble (a new nonce) on every connection, followed by the
-        // one captured header.
         let dial = || async {
             let mut conn = tokio::net::TcpStream::connect(proxy_sock_addr)
                 .await
@@ -1045,7 +982,6 @@ mod tests {
 
         scope
             .run(async {
-                // Positive control: the header relays to the destination once.
                 let mut first = dial().await;
                 first.write_all(b"ping").await.unwrap();
                 let mut echoed = [0u8; 4];
@@ -1057,8 +993,6 @@ mod tests {
                 assert_eq!(served.load(Ordering::SeqCst), 1);
                 drop(first);
 
-                // Replaying the same header on a new connection must be
-                // refused: the proxy must not reach the destination again.
                 let mut replay = dial().await;
                 replay.write_all(b"ping").await.unwrap();
                 let mut buf = [0u8; 4];
@@ -1121,8 +1055,6 @@ mod tests {
         {
             Ok(ConnAndAddr { stream, .. }) => stream,
             Err(_) => {
-                // The guarded proxy dropped the connection during the
-                // handshake; the loopback destination was never reached.
                 return;
             }
         };
@@ -1131,10 +1063,7 @@ mod tests {
         match stream.read(&mut buf).await {
             Ok(0) => {}
             Ok(_) => panic!("the guarded proxy relayed to a loopback/unspecified service"),
-            Err(_) => {
-                // Connection reset / broken pipe: the guarded proxy dropped us
-                // before relaying to the loopback destination.
-            }
+            Err(_) => {}
         }
     }
 
@@ -1217,14 +1146,10 @@ mod tests {
         let mut scope = TestRuntimeScope::new();
         let stream_context = stream_context(&mut scope);
 
-        // Start proxy server
         let addr = Arc::from("0.0.0.0:0");
         let proxy_config = spawn_proxy(&mut scope, &addr, ConcreteStreamType::RtpMux).await;
         let proxies = vec![proxy_config];
 
-        // Start an echo server that reads a 4-byte length prefix then echoes
-        // back exactly that many bytes. This lets us test both directions
-        // independently.
         let listener = TcpListener::bind("[::]:0").await.unwrap();
         let echo_addr = listener.local_addr().unwrap();
         let greet_addr =
@@ -1232,9 +1157,6 @@ mod tests {
         scope.spawn_session(async move {
             let mut handlers = tokio::task::JoinSet::new();
             loop {
-                // Race accepting against the in-flight handlers so a panicked
-                // handler surfaces immediately instead of being parked until
-                // the listener fails.
                 tokio::select! {
                     accepted = listener.accept() => {
                         let (mut sock, _) = match accepted {
@@ -1263,8 +1185,6 @@ mod tests {
                     }
                 }
             }
-            // The listener failed or was dropped; drain the remaining
-            // handlers.
             while let Some(result) = handlers.join_next().await {
                 result.unwrap();
             }
@@ -1288,7 +1208,6 @@ mod tests {
                         .expect("timed out establishing the proxy session")
                         .unwrap();
 
-                        // Large burst >2048 → bulk lane
                         let large: Vec<u8> = (0..4096u16)
                             .map(|i| ((i + stream_idx as u16) % 256) as u8)
                             .collect();
@@ -1296,7 +1215,6 @@ mod tests {
                         stream.write_all(&len.to_be_bytes()).await.unwrap();
                         stream.write_all(&large).await.unwrap();
 
-                        // Read echo
                         let mut echo_len_buf = [0u8; 4];
                         stream.read_exact(&mut echo_len_buf).await.unwrap();
                         assert_eq!(u32::from_be_bytes(echo_len_buf), len);
@@ -1304,7 +1222,6 @@ mod tests {
                         stream.read_exact(&mut echo).await.unwrap();
                         assert_eq!(echo, large, "large echo mismatch stream {stream_idx}");
 
-                        // Many small writes → interactive lane (after demotion)
                         for i in 0..20u8 {
                             let small: Vec<u8> = vec![i; 64];
                             let slen = small.len() as u32;
@@ -1407,9 +1324,6 @@ mod tests {
     /// A handler reload must not disturb an in-flight relay: a substream
     /// whose handler task is parked mid-read keeps receiving its remaining
     /// bytes and its echoed reply stays byte-exact across the middle of the
-    /// transfer. This is the fixture the smaller
-    /// `tcp_mux_reload_reaches_existing_session_substreams` cannot see —
-    /// there the substream round-trips only before or after the reload.
     #[tokio::test(flavor = "multi_thread")]
     async fn tcp_mux_reload_does_not_disturb_an_in_flight_relay() {
         let mut scope = TestRuntimeScope::new();
@@ -1472,8 +1386,6 @@ mod tests {
             .run(async {
                 let mut stream = dial().await;
 
-                // First blob: send the full header + first third, which parks
-                // the handler task mid-read, then reload while it is parked.
                 stream.write_all(&len_prefix).await.unwrap();
                 stream.write_all(&blob[..BLOB / 3]).await.unwrap();
                 tokio::task::yield_now().await;
@@ -1484,8 +1396,6 @@ mod tests {
                     .expect("timed out waiting for the handler reload")
                     .expect("reload generation watch closed");
 
-                // The reload is installed; the parked handler task keeps
-                // running and receives the rest of the blob.
                 stream.write_all(&blob[BLOB / 3..]).await.unwrap();
                 assert_eq!(
                     read_echo(&mut *stream).await,
@@ -1493,8 +1403,6 @@ mod tests {
                     "the in-flight relay must deliver the whole blob byte-exactly across the reload"
                 );
 
-                // A fresh substream is served by the new generation and must
-                // still round-trip blobs.
                 let mut second = dial().await;
                 stream.as_mut().shutdown().await.ok();
                 second.write_all(&len_prefix).await.unwrap();
@@ -1521,14 +1429,11 @@ mod tests {
     /// A handler reload must reach substreams opened on TCP-mux sessions
     /// that predate the reload: each TCP connection's mux accepter serves
     /// every substream with the *current* handler, not the one captured at
-    /// TCP-accept time.
     #[tokio::test(flavor = "multi_thread")]
     async fn tcp_mux_reload_reaches_existing_session_substreams() {
         let mut scope = TestRuntimeScope::new();
         let stream_context = stream_context(&mut scope);
 
-        // Two handler generations distinguishable only by the counter they
-        // bump.
         let served_old = Arc::new(AtomicUsize::new(0));
         let served_new = Arc::new(AtomicUsize::new(0));
         let handler_old = EchoCountingHandler {
@@ -1540,9 +1445,6 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy_addr = listener.local_addr().unwrap();
-        // The reloadable handler cell doubles as the reload acknowledgement:
-        // its generation watch bumps only once the serve_loop has installed
-        // the replacement, so the test can wait deterministically.
         let reloadable = ReloadableHandler::new(handler_old);
         let mut generation = reloadable.generation();
         let server = TcpMuxServer::with_reloadable(
@@ -1553,15 +1455,10 @@ mod tests {
         let (set_conn_handler_tx, set_conn_handler_rx) = loading::replace_conn_handler_channel();
         let set_conn_handler_tx_for_server = set_conn_handler_tx.clone();
         scope.spawn_required(async move {
-            // Keep the sender alive so the server's receiver stays open;
-            // the test holds its own clone for the reload.
             let _set_conn_handler_tx = set_conn_handler_tx_for_server;
             server.serve(set_conn_handler_rx).await
         });
 
-        // Client route straight to the tcp_mux proxy (no relay headers: the
-        // echo handler just echoes one byte). The tcp_mux connector keeps
-        // the per-address mux session open between dials.
         let proxy_route = RouteAddr::from_parts("tcpmux", proxy_addr.into());
         let dial = || async {
             connect_with_pool(
@@ -1588,24 +1485,16 @@ mod tests {
 
         scope
             .run(async {
-                // First substream: served by the original handler generation.
                 round_trip(b'A').await;
                 assert_eq!(served_old.load(Ordering::SeqCst), 1);
                 assert_eq!(served_new.load(Ordering::SeqCst), 0);
 
-                // Reload the handler while the TCP mux session stays open,
-                // and wait for the generation bump — the serve_loop replaces
-                // the handler in the shared cell before bumping, so the next
-                // substream is guaranteed to be dispatched with the reloaded
-                // generation, regardless of scheduler timing.
                 set_conn_handler_tx.send(handler_new).unwrap();
                 tokio::time::timeout(Duration::from_secs(10), generation.changed())
                     .await
                     .expect("timed out waiting for the handler reload to be installed")
                     .expect("reload generation watch closed");
 
-                // Second substream on the same session: must be served by the
-                // reloaded handler, not the one pinned at TCP-accept time.
                 round_trip(b'B').await;
                 assert_eq!(
                     served_old.load(Ordering::SeqCst),

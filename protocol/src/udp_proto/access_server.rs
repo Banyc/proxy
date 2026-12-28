@@ -290,10 +290,8 @@ mod tests {
         assert!(selector.conn_selector.contains_key("default"));
     }
 
-    /// A datagram accepted by the access server is routed to the single
-    /// destination the operator configured, under a routed (not
-    /// flow-id) key. Returning `upstream: None` would make every flow
-    /// unroutable; returning a different address would proxy elsewhere.
+    /// Accepted datagrams route to the configured destination under a
+    /// routed key.
     #[test]
     fn a_routed_access_packet_carries_the_configured_destination_as_its_upstream() {
         let destination: InternetAddr = "10.0.0.7:9000".parse().unwrap();

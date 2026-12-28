@@ -1,11 +1,6 @@
 //! End-to-end exercise of the production serve loop through its config
 //! reader: the initial generation is prepared and committed, a config change
 //! drives a reload, and a reload whose preparation fails must not kill the
-//! server — the next change is still read and applied.
-//!
-//! Every listener binds `127.0.0.1:0`, so the test never races a fixed port
-//! and never needs to know the chosen port: it observes the reload lifecycle
-//! through the config reader's read channel instead of a socket.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -190,10 +185,6 @@ async fn a_reload_is_applied_and_a_failed_prepare_does_not_kill_the_server() {
 
     // A change notification is broadcast over a `watch` generation counter
     // and is only observed by a subscriber that already exists. The serve
-    // loop subscribes *after* its initial commit, so a notification sent in
-    // that window is dropped. Retry the change until the serve loop's next
-    // config read lands on the channel; the channel, not the delay, is the
-    // success signal.
     async fn await_next_read(
         rx: &mut tokio::sync::mpsc::Receiver<usize>,
         config_changed: &ConfigChangeSignal,
@@ -213,19 +204,14 @@ async fn a_reload_is_applied_and_a_failed_prepare_does_not_kill_the_server() {
         panic!("the serve loop never read config #{expected} after repeated change notifications");
     }
 
-    // The initial generation is read and committed; every listener binds.
     assert_eq!(
         recv_config(&mut reads_rx).await,
         Some(0),
         "serve must read the initial config"
     );
 
-    // A config change starts a reload; this generation's preparation fails
-    // (an undefined conn_selector), and the serve loop must survive it.
     await_next_read(&mut reads_rx, &config_changed, 1).await;
 
-    // A later change must still be read and applied: the failed preparation
-    // returned the machine to idle rather than terminating the server.
     await_next_read(&mut reads_rx, &config_changed, 2).await;
     assert!(
         tasks.try_join_next().is_none(),
@@ -251,7 +237,6 @@ async fn a_malformed_config_surfaces_as_a_read_error() {
 /// A config that names one `listen_addr` twice in one kind. The key is the
 /// address, so the two entries cannot both serve: accepting them binds two
 /// sockets, spawns two listeners and drops one of them, leaving an address the
-/// startup log reports and nothing accepts on.
 const DUPLICATE_LISTEN_ADDR: &str = r#"
 [[proxy_server.tcp_server]]
 allow_loopback = true
@@ -286,7 +271,6 @@ async fn a_config_naming_one_listen_addr_twice_in_one_kind_is_refused() {
     serve_task.spawn(async move { serve(reader, context).await });
 
     // Bounded, so a server that starts instead of refusing is reported as a
-    // failure of the refusal rather than as a hang.
     let exit = match tokio::time::timeout(
         std::time::Duration::from_secs(10),
         serve_task.join_next(),
