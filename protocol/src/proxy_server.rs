@@ -17,18 +17,13 @@ pub trait ProxyServerConfigKind {
     type Server: loading::Serve<ConnHandler = Self::ConnHandler> + Send + 'static;
     type Builder: loading::Build<ConnHandler = Self::ConnHandler, Server = Self::Server>
         + loading::ReloadIdentity;
-    fn into_builder(
-        self,
-        context: &Runtime,
-        cc_link: Option<rtp::cc::CcSignalHub>,
-    ) -> Self::Builder;
+    fn into_builder(self, context: &Runtime) -> Self::Builder;
 }
 
 async fn prepare_kind<C>(
     config: Vec<C>,
     loader: &loading::LoaderSnapshot<C::ConnHandler>,
     context: &Runtime,
-    cc_link: Option<rtp::cc::CcSignalHub>,
 ) -> Result<loading::PreparedOps<C::ConnHandler>, AnyError>
 where
     C: ProxyServerConfigKind,
@@ -37,7 +32,7 @@ where
 {
     let builders = config
         .into_iter()
-        .map(|config| config.into_builder(context, cc_link.clone()))
+        .map(|config| config.into_builder(context))
         .collect();
     loader.prepare(builders).await
 }
@@ -116,7 +111,6 @@ macro_rules! proxy_server_kinds {
             config: ProxyServerConfig,
             loader: &ProxyServerLoaderSnapshot,
             context: Runtime,
-            cc_link: Option<rtp::cc::CcSignalHub>,
         ) -> Result<PreparedProxyServer, AnyError> {
             Ok(PreparedProxyServer {
                 $(
@@ -124,7 +118,6 @@ macro_rules! proxy_server_kinds {
                         config.$field,
                         &loader.$field,
                         &context,
-                        cc_link.clone(),
                     ).await?,
                 )*
             })

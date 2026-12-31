@@ -328,11 +328,7 @@ impl crate::proxy_server::ProxyServerConfigKind for RtpProxyServerConfig {
     type ConnHandler = StreamProxyConnHandler;
     type Server = RtpServer<StreamProxyConnHandler>;
     type Builder = RtpProxyServerBuilder;
-    fn into_builder(
-        self,
-        context: &Runtime,
-        _cc_link: Option<rtp::cc::CcSignalHub>,
-    ) -> Self::Builder {
+    fn into_builder(self, context: &Runtime) -> Self::Builder {
         RtpProxyServerConfig::into_builder(self, context.stream.clone())
     }
 }
@@ -485,7 +481,6 @@ mod hop_tests {
 pub fn build_connector(
     config: common::connect::ConnectorBindReader,
     _reset: common::connect::ConnectorResetSignal,
-    _cc_link: Option<rtp::cc::CcSignalHub>,
     _drivers: &mut tokio::task::JoinSet<common::error::AnyResult>,
 ) -> (
     Arc<dyn common::proxy_runtime::connect::stream::StreamConnect>,

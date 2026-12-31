@@ -21,6 +21,7 @@ Each protocol module owns its own facts and behavior:
 | Server config composition | each protocol config type | `ProxyServerConfigKind`/`AccessServerConfigKind` registration rows; configs own listen schema, validation, builder and preparation; central files only compose loaders |
 | Generic UDP datagram transport | `common::udp_runtime`, `common::proxy_runtime::*udp*` | accepted shared datagram contract (lossy, truncatable, limited-size packets, analogous to raw IP); not protocol-specific proxy behavior |
 | Generic hop errors | `protocol::route` | generic error enum only; protocol option errors live in the owning module (`RtpMuxHopBuildError`) |
+| Process CC signal hub | `rtp_mux` module | process-scoped `process_cc_hub()` shared by rtp_mux proxy servers, connectors, and reverse-tunnel paths; generic server/protocol composition carries no `Option<rtp::cc::CcSignalHub>` |
 
 ## Lifetime and ownership scopes
 
@@ -30,7 +31,7 @@ modules. The full definitions and grounded ownership table live in
 
 | scope | lifetime / owner |
 | --- | --- |
-| Process | whole proxy process: `Runtime` (`StreamRuntime`/`UdpRuntime`), connector tables/drivers, named registries, validators, session admission, retention actor, live server loaders |
+| Process | whole proxy process: `Runtime` (`StreamRuntime`/`UdpRuntime`), connector tables/drivers, named registries, validators, rtp_mux-owned CC hub, session admission, retention actor, live server loaders |
 | Config generation | one config read/prepare/commit: `PreparedReload`, bound `PreparedOps`, unspawned `ProbeFutures`, generation `CancellationToken` |
 | Listener | one bound listener or loader-served initiator actor across handler reloads, keyed by `ReloadIdentity` |
 | Connector | one per-protocol connector instance/driver for process lifetime, shared by sessions; shared config cell updated per generation, mux sessions reset only on system resume |

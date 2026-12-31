@@ -19,7 +19,7 @@ use std::{
     io,
     net::{IpAddr, SocketAddr},
     num::NonZeroU16,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 use thiserror::Error;
 mod connector;
@@ -29,6 +29,16 @@ pub use super::mux::{ConnectorDriverError, MuxConnectorDriver};
 use crate::stream_proto::streams::mux::MuxProxyHandler;
 pub use connector::{RtpMuxConnector, STREAM_SPEC};
 pub use server::{RtpMuxServer, ServeError};
+
+static PROCESS_CC_HUB: OnceLock<Arc<rtp::cc::CcSignalHub>> = OnceLock::new();
+
+/// The process-scoped congestion-signalling hub shared by every rtp_mux
+/// connector and server in this process.
+pub fn process_cc_hub() -> Arc<rtp::cc::CcSignalHub> {
+    PROCESS_CC_HUB
+        .get_or_init(|| Arc::new(rtp::cc::CcSignalHub::new()))
+        .clone()
+}
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RtpMuxListenerProtocolConfig {
@@ -71,11 +81,7 @@ impl<'de> Deserialize<'de> for RtpMuxProxyServerConfig {
     }
 }
 impl RtpMuxProxyServerConfig {
-    pub fn into_builder(
-        self,
-        runtime: Runtime,
-        cc_link: Option<rtp::cc::CcSignalHub>,
-    ) -> RtpMuxProxyServerBuilder {
+    pub fn into_builder(self, runtime: Runtime) -> RtpMuxProxyServerBuilder {
         let listen_label: Arc<str> = Arc::from(format!(
             "{}:{}/{}",
             self.rtp_mux.listen_host,
@@ -99,7 +105,7 @@ impl RtpMuxProxyServerConfig {
             zero_nonce_prefix,
             inner,
             udp_context: runtime.udp,
-            cc_link,
+            cc_link: process_cc_hub(),
         }
     }
 }
@@ -112,8 +118,8 @@ pub struct RtpMuxProxyServerBuilder {
     pub inner: StreamProxyConnHandlerBuilder,
     pub udp_context: UdpRuntime,
     /// The process-level per-egress-path congestion-signalling router, shared
-    /// with the connector table; `server` always sets it.
-    pub cc_link: Option<rtp::cc::CcSignalHub>,
+    /// with the connector table.
+    pub cc_link: Arc<rtp::cc::CcSignalHub>,
 }
 impl loading::Build for RtpMuxProxyServerBuilder {
     type ConnHandler = MuxProxyHandler;
@@ -168,7 +174,7 @@ pub async fn build_rtp_mux_proxy_server(
     zero_nonce_prefix: bool,
     handler: MuxProxyHandler,
     session_spawner: SessionSpawner,
-    cc_link: Option<rtp::cc::CcSignalHub>,
+    cc_link: Arc<rtp::cc::CcSignalHub>,
 ) -> Result<RtpMuxServer<MuxProxyHandler>, ListenerBindError> {
     let host = listen_host.as_ref().trim();
     let raw_host = host
@@ -193,7 +199,7 @@ pub async fn build_rtp_mux_proxy_server(
                 *handler.stream.header_crypto().key(),
             )),
             zero_nonce_prefix,
-            cc_link,
+            cc_link: Some((*cc_link).clone()),
             bulk_listen_addr,
         },
     )
@@ -206,12 +212,8 @@ impl crate::proxy_server::ProxyServerConfigKind for RtpMuxProxyServerConfig {
     type ConnHandler = MuxProxyHandler;
     type Server = RtpMuxServer<MuxProxyHandler>;
     type Builder = RtpMuxProxyServerBuilder;
-    fn into_builder(
-        self,
-        context: &Runtime,
-        cc_link: Option<rtp::cc::CcSignalHub>,
-    ) -> Self::Builder {
-        RtpMuxProxyServerConfig::into_builder(self, context.clone(), cc_link)
+    fn into_builder(self, context: &Runtime) -> Self::Builder {
+        RtpMuxProxyServerConfig::into_builder(self, context.clone())
     }
 }
 
@@ -555,6 +557,57 @@ mod hop_tests {
             r#"{"rtp_mux": {"address": "127.0.0.1","header_key": "aGVsbG8", "ports": {"interactive": 4500, "bulk": 124}}}"#,
         );
         assert_ne!(first.address, second.address);
+    }
+
+    #[test]
+    fn proxy_server_builder_carries_the_process_cc_hub() {
+        use ae::anti_replay::{ReplayValidator, TimeValidator};
+        use common::{
+            anti_replay::{VALIDATOR_CAPACITY, VALIDATOR_TIME_FRAME, VALIDATOR_UDP_WINDOW},
+            connect::{ConnectorConfig, connector_config_cell},
+            lifecycle::retention::RetentionActor,
+            proxy_runtime::{
+                connect::{stream::StreamConnectorTable, udp::UdpConnector},
+                context::{Runtime, StreamRuntime, UdpRuntime},
+            },
+            session::SessionSpawner,
+            stream_runtime::pool::StreamConnPool,
+        };
+        use std::collections::HashMap;
+        use swap::Swap;
+
+        let (connector_config, _updater) = connector_config_cell(ConnectorConfig::default());
+        let udp_connector = Arc::new(UdpConnector::new(connector_config.clone()));
+        let connector_table = Arc::new(StreamConnectorTable::new(connector_config, HashMap::new()));
+        let (session_spawner, _session_rx) = SessionSpawner::channel();
+        let (_retention_actor, retention) = RetentionActor::new();
+        let runtime = Runtime {
+            stream: StreamRuntime {
+                session_table: None,
+                pool: Swap::new(StreamConnPool::empty()),
+                connector_table,
+                replay_validator: Arc::new(ReplayValidator::new(
+                    VALIDATOR_TIME_FRAME,
+                    VALIDATOR_CAPACITY,
+                )),
+                session_spawner: session_spawner.clone(),
+                retention: retention.clone(),
+            },
+            udp: UdpRuntime {
+                session_table: None,
+                time_validator: Arc::new(TimeValidator::new(VALIDATOR_UDP_WINDOW)),
+                connector: udp_connector,
+                session_spawner: session_spawner.clone(),
+                retention,
+            },
+            session_spawner,
+        };
+        let config: RtpMuxProxyServerConfig = serde_json::from_str(
+            r#"{ "rtp_mux": { "listen_host": "127.0.0.1", "header_key": "aGVsbG8", "ports": { "interactive": 4500, "bulk": 123 } } }"#,
+        )
+        .unwrap();
+        let builder = config.into_builder(runtime);
+        assert!(Arc::ptr_eq(&builder.cc_link, &process_cc_hub()));
     }
 
     #[test]

@@ -134,11 +134,7 @@ impl crate::proxy_server::ProxyServerConfigKind for TcpProxyServerConfig {
     type ConnHandler = StreamProxyConnHandler;
     type Server = TcpServer<StreamProxyConnHandler>;
     type Builder = TcpProxyServerBuilder;
-    fn into_builder(
-        self,
-        context: &Runtime,
-        _cc_link: Option<rtp::cc::CcSignalHub>,
-    ) -> Self::Builder {
+    fn into_builder(self, context: &Runtime) -> Self::Builder {
         TcpProxyServerConfig::into_builder(self, context.stream.clone())
     }
 }
@@ -199,7 +195,6 @@ mod tests {
             let connector_table = Arc::new(build_concrete_stream_connector_table(
                 connector_config,
                 connector_reset,
-                None,
                 &mut connector_drivers,
                 &udp_connector,
             ));
@@ -312,7 +307,6 @@ impl loading::ReloadIdentity for TcpProxyServerBuilder {
 pub fn build_connector(
     config: ConnectorBindReader,
     _reset: common::connect::ConnectorResetSignal,
-    _cc_link: Option<rtp::cc::CcSignalHub>,
     _drivers: &mut tokio::task::JoinSet<common::error::AnyResult>,
 ) -> (
     Arc<dyn StreamConnect>,

@@ -29,7 +29,8 @@ mod tests {
     use protocol::stream_proto::{
         connect::build_concrete_stream_connector_table,
         streams::{
-            mux::MuxProxyHandler, rtp_mux::build_rtp_mux_proxy_server,
+            mux::MuxProxyHandler,
+            rtp_mux::{build_rtp_mux_proxy_server, process_cc_hub},
             tcp_mux::build_tcp_mux_proxy_server,
         },
     };
@@ -616,7 +617,6 @@ mod tests {
         let connector_table = Arc::new(build_concrete_stream_connector_table(
             connector_config,
             ConnectorResetSignal(Notify::new()),
-            None,
             &mut connector_drivers,
             &udp_connector,
         ));
@@ -721,7 +721,7 @@ mod tests {
                     false,
                     handler,
                     session_spawner,
-                    None,
+                    process_cc_hub(),
                 )
                 .await
                 .unwrap();

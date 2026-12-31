@@ -1,11 +1,6 @@
 //! End-to-end exercise of the SOCKS5 access server over real TCP/UDP
 //! sockets: the production handler is bound through its real server type and
 //! driven by a wire-level SOCKS5 client, asserting byte-exact relay and the
-//! reply/error classification of each command arm.
-//!
-//! All listeners bind `127.0.0.1:0`; the test reads the actual port, so it
-//! never races a fixed port. Every background task lives in the test's
-//! `JoinSet`, which aborts the lot when the test returns.
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
@@ -88,7 +83,6 @@ fn stream_context(tasks: &mut Tasks) -> StreamRuntime {
     let connector_table = Arc::new(build_concrete_stream_connector_table(
         connector_config,
         ConnectorResetSignal(Notify::new()),
-        None,
         &mut connector_drivers,
         &udp_connector,
     ));
@@ -242,7 +236,6 @@ async fn spawn_tcp_greet(tasks: &mut Tasks, req: &[u8], resp: &[u8], accepts: us
             }
         }
         // All accepts are done; drain the in-flight handlers so the spawned
-        // greet task does not abort them by dropping its `JoinSet`.
         while let Some(result) = handlers.join_next().await {
             result.unwrap();
         }

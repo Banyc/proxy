@@ -1,18 +1,6 @@
 //! Pins the line the serve loop writes when a reload cannot be prepared.
 //!
 //! A configuration can deserialize and still fail to resolve, which is the
-//! one preparation failure a running server can be handed: `prepare_reload`
-//! returns `ServerServeError::Load` and the serve loop must report it, keep
-//! the live configuration, and stay ready for the next change. The line the
-//! loop writes is the only diagnostic an operator gets for that state, and it
-//! is only useful if it carries the loader's own error — the message alone
-//! says a reload failed, while the payload says which key of which
-//! configuration the operator has to fix.
-//!
-//! The assertion is made through a subscriber the test installs, not through
-//! the process's stdout, so it reads the event the loop actually emits rather
-//! than a rendering of it. This file holds exactly one test: a global
-//! subscriber can only be installed once per process.
 
 use std::{
     sync::{
@@ -33,8 +21,6 @@ use server::{
     serve,
 };
 
-/// One access-server TCP listener with a selector that resolves. The
-/// listener binds an ephemeral loopback port, so the test never races one.
 const VALID: &str = r#"
 [access_server.stream.conn_selector]
 "default" = { chains = [] }
@@ -45,9 +31,6 @@ destination = "tcp://127.0.0.1:9"
 conn_selector = "default"
 "#;
 
-/// The same configuration with the selector renamed: it deserializes, and
-/// resolution fails because `missing` names no selector. The error must name
-/// that key.
 const UNRESOLVABLE: &str = r#"
 [access_server.stream.conn_selector]
 "default" = { chains = [] }
@@ -58,13 +41,9 @@ destination = "tcp://127.0.0.1:9"
 conn_selector = "missing"
 "#;
 
-/// The message of the serve loop's own error line for a failed preparation.
 const PREPARE_FAIL_MESSAGE: &str = "Failed to prepare reload; live config unchanged";
 
-/// The module the serve loop's events are emitted from.
 const SERVE_TARGET: &str = "server";
-
-// -- the captured log ----------------------------------------------------------------
 
 #[derive(Default)]
 struct CaptureVisitor {
@@ -91,9 +70,6 @@ impl tracing::field::Visit for CaptureVisitor {
     }
 }
 
-/// Renders every event's target and fields into a buffer, so the test reads
-/// the event the serve loop emits. Process-global: the loop runs on the
-/// runtime's threads, not the test's.
 struct CaptureSubscriber {
     buf: Arc<Mutex<Vec<u8>>>,
 }
@@ -136,8 +112,6 @@ fn rendered(buf: &Arc<Mutex<Vec<u8>>>) -> String {
     String::from_utf8(buf.lock().unwrap().clone()).expect("every event renders as UTF-8")
 }
 
-/// Every rendered event line that is the serve loop's failed-preparation
-/// error, in the order the events landed.
 fn prepare_fail_lines(buf: &Arc<Mutex<Vec<u8>>>) -> Vec<String> {
     rendered(buf)
         .lines()
@@ -147,11 +121,6 @@ fn prepare_fail_lines(buf: &Arc<Mutex<Vec<u8>>>) -> Vec<String> {
         .collect()
 }
 
-// -- driving the serve loop -----------------------------------------------------------
-
-/// A [`ReadConfig`] that serves a scripted sequence of TOML configs (the last
-/// one repeating) and reports each read index on a channel, so the test can
-/// await a specific read instead of sleeping.
 struct ScriptedReader {
     configs: std::sync::Mutex<Vec<String>>,
     reads: tokio::sync::mpsc::Sender<usize>,
@@ -173,7 +142,6 @@ impl ReadConfig for ScriptedReader {
 
     async fn read_config(&self) -> Result<ServerConfig, AnyError> {
         let index = self.count.fetch_add(1, Ordering::SeqCst);
-        // Take the lock only to select the config; never across an await.
         let src = {
             let configs = self.configs.lock().unwrap();
             configs
@@ -188,19 +156,12 @@ impl ReadConfig for ScriptedReader {
     }
 }
 
-/// Bound every await so a wedged serve loop fails instead of hanging.
 async fn recv_config(rx: &mut tokio::sync::mpsc::Receiver<usize>) -> Option<usize> {
     tokio::time::timeout(Duration::from_secs(30), rx.recv())
         .await
         .expect("timed out waiting for the serve loop to read a config")
 }
 
-/// A change notification is broadcast over a `watch` generation counter and
-/// is only observed by a subscriber that already exists. The serve loop
-/// subscribes *after* its initial commit, so a notification sent in that
-/// window is dropped. Retry the change until the serve loop's next config
-/// read lands on the channel; the channel, not the delay, is the success
-/// signal.
 async fn await_next_read(
     rx: &mut tokio::sync::mpsc::Receiver<usize>,
     config_changed: &ConfigChangeSignal,
@@ -220,15 +181,6 @@ async fn await_next_read(
     panic!("the serve loop never read config #{expected} after repeated change notifications");
 }
 
-/// A preparation that cannot resolve is reported once, with the loader's
-/// error attached, and the loop keeps serving.
-///
-/// The reader serves a valid configuration, then one whose `conn_selector`
-/// names no selector, then a valid one again. The failed preparation is the
-/// only event the loop emits for it, so the count is exact: a line that is
-/// dropped, duplicated, or emitted for a successful preparation fails here.
-/// The payload is what an operator acts on — the name of the key that could
-/// not be resolved — so it is asserted, not just the message.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_preparation_is_reported_once_with_its_cause_and_the_loop_survives() {
     let events = capture_events();
@@ -250,7 +202,6 @@ async fn a_failed_preparation_is_reported_once_with_its_cause_and_the_loop_survi
         config_changed: config_changed.clone(),
         system_resume: SystemResumeSignal(Notify::new()),
         retention,
-        cc_link: rtp::cc::CcSignalHub::new(),
     };
     let mut tasks = tokio::task::JoinSet::new();
     tasks.spawn(async move {
@@ -260,7 +211,6 @@ async fn a_failed_preparation_is_reported_once_with_its_cause_and_the_loop_survi
         let _exit = serve(reader, context).await;
     });
 
-    // The initial generation is read and committed.
     assert_eq!(
         recv_config(&mut reads_rx).await,
         Some(0),
@@ -272,9 +222,7 @@ async fn a_failed_preparation_is_reported_once_with_its_cause_and_the_loop_survi
         rendered(&events)
     );
 
-    // The unresolvable configuration is read, and its preparation fails.
     await_next_read(&mut reads_rx, &config_changed, 1).await;
-    // The loop's report follows the read; wait for it instead of racing it.
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     while prepare_fail_lines(&events).is_empty() {
         assert!(
@@ -301,8 +249,6 @@ async fn a_failed_preparation_is_reported_once_with_its_cause_and_the_loop_survi
         "the report must name the configuration key the operator has to fix: {line}"
     );
 
-    // The live configuration is unchanged and the loop keeps serving: the
-    // next change is still read and applied.
     await_next_read(&mut reads_rx, &config_changed, 2).await;
     assert!(
         tasks.try_join_next().is_none(),

@@ -1115,6 +1115,31 @@ the mux stream/UDP dispatch tests in `protocol` and `tests` (including
 `tests::udp` and `tests::stream`), and the proxy/access loader-kind commit
 tests. No tri-mandate bound is touched.
 
+## Process CC hub ownership
+
+The process-scoped rtp congestion-signalling hub is owned and constructed by
+the rtp_mux module (`protocol/src/stream_proto/streams/rtp_mux.rs::process_cc_hub`).
+Every rtp_mux proxy server, connector, and reverse-tunnel path uses the same
+process-scoped hub; generic server/protocol composition (`ProxyServerConfigKind`,
+`StreamConnectorBuilder`, `build_concrete_stream_connector_table`,
+`ServeContext`, `prepare_reload`) carries no `Option<rtp::cc::CcSignalHub>` and
+no protocol-specific CC parameter. Only the adapter boundary to the upstream
+`rtp_mux` crate converts the shared hub to that crate's optional field.
+
+Default-tier tests pinning this include
+`protocol::stream_proto::streams::rtp_mux::hop_tests::proxy_server_builder_carries_the_process_cc_hub`
+and
+`protocol::stream_proto::streams::rtp_mux::reverse_tunnel::tests::reverse_tunnel_rtp_mux_paths_use_the_process_cc_hub`.
+No tri-mandate bound is touched.
+
+Verification (v0.0.110): fmt passed; clippy exited 0; common 250 passed/1
+ignored; protocol 94 lib + integration suites passed; server 31 lib +
+integration suites passed; tests 43 passed/1 ignored; check-ignored and
+check-clock-seam passed. Logs are under `perf/isp-udp-cap/battery/proxy-*-v0.0.110*.log`.
+Pre-existing must-run battery reds (`cc_link_ab`,
+`ibfq_nic_ab_against_the_untouched_dual_lane`, `M4-tcp_interactive_tail`,
+SER headless browser) remain disclosed and are not claimed as passes.
+
 ## Explicit rtp_mux ports and protocol-local hop behavior
 
 `rtp_mux` no longer allocates an adjacent interactive/bulk pair by default and

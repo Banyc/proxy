@@ -30,7 +30,7 @@ mod tests {
         },
     };
     use protocol::route::{HopConfig, RouteSelector};
-    use protocol::stream_proto::streams::rtp_mux::RtpMuxPorts;
+    use protocol::stream_proto::streams::rtp_mux::{RtpMuxPorts, process_cc_hub};
     use protocol::stream_proto::streams::{
         kcp::KCP_PROTOCOL, mptcp::MPTCP_PROTOCOL, rtp::RTP_PROTOCOL, rtp_mux::RTP_MUX_PROTOCOL,
         tcp::TCP_PROTOCOL, tcp_mux::TCP_MUX_PROTOCOL,
@@ -114,7 +114,6 @@ mod tests {
         let connector_table = Arc::new(build_concrete_stream_connector_table(
             connector_config,
             connector_reset,
-            None,
             &mut connector_drivers,
             &udp_connector,
         ));
@@ -285,7 +284,7 @@ mod tests {
                         udp: Box::new(NoopMuxUdpFlowHandler),
                     },
                     session_spawner.clone(),
-                    None,
+                    process_cc_hub(),
                 )
                 .await
                 .unwrap();
@@ -428,7 +427,7 @@ mod tests {
                 udp: Box::new(NoopMuxUdpFlowHandler),
             },
             session_spawner,
-            None,
+            process_cc_hub(),
         )
         .await
         .unwrap();

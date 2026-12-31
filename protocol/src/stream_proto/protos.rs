@@ -5,12 +5,9 @@ use common::{
     error::AnyResult,
     proxy_runtime::connect::{stream::StreamConnect, udp::UdpMuxDialer},
 };
-use rtp::cc::CcSignalHub;
-
 pub type StreamConnectorBuilder = fn(
     ConnectorConfigReader,
     ConnectorResetSignal,
-    Option<CcSignalHub>,
     &mut tokio::task::JoinSet<AnyResult>,
 ) -> (Arc<dyn StreamConnect>, Option<Arc<dyn UdpMuxDialer>>);
 

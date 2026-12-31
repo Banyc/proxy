@@ -27,6 +27,42 @@ use super::{RTP_MUX_BLOCK_NAME, RTP_MUX_PROTOCOL, RtpMuxPorts, parse_rtpmux_host
 
 pub const RTP_RESPONDER_LOADER_KIND: &str = "rtp_responder";
 
+fn initiator_cc_hub() -> Arc<rtp::cc::CcSignalHub> {
+    super::process_cc_hub()
+}
+
+fn responder_cc_hub() -> Arc<rtp::cc::CcSignalHub> {
+    super::process_cc_hub()
+}
+
+fn initiator_connector_config(
+    bind: ::rtp_mux::BindSelector,
+    obfuscation_key: Option<::rtp_mux::ObfuscationKey>,
+    zero_nonce_prefix: bool,
+    bulk_port: u16,
+) -> ::rtp_mux::RtpMuxConnectorConfig {
+    let mut config = ::rtp_mux::RtpMuxConnectorConfig::standard(bind)
+        .with_obfuscation_key(obfuscation_key)
+        .with_zero_nonce_prefix(zero_nonce_prefix);
+    config.bulk_addr =
+        Arc::new(move |interactive: SocketAddr| Ok(SocketAddr::new(interactive.ip(), bulk_port)));
+    config.cc_link = Some((*initiator_cc_hub()).clone());
+    config
+}
+
+fn responder_server_config(
+    obfuscation_key: Option<::rtp_mux::ObfuscationKey>,
+    zero_nonce_prefix: bool,
+    bulk_listen_addr: Option<SocketAddr>,
+) -> ::rtp_mux::RtpMuxServerConfig {
+    ::rtp_mux::RtpMuxServerConfig {
+        obfuscation_key,
+        zero_nonce_prefix,
+        cc_link: Some((*responder_cc_hub()).clone()),
+        bulk_listen_addr,
+    }
+}
+
 pub struct ReverseTunnelRtpMuxSpec;
 impl ReverseTunnelTransportSpec for ReverseTunnelRtpMuxSpec {
     fn physical_protocol(&self) -> &'static str {
@@ -149,15 +185,14 @@ impl ReverseTunnelInitiatorTransport for RtpMuxReverseTunnelInitiatorTransport {
             let connector_table = Arc::clone(&ctx.stream_runtime.connector_table);
             let bind: ::rtp_mux::BindSelector =
                 Arc::new(move |peer| connector_table.bind_addr_for(peer));
-            let mut connector_config = ::rtp_mux::RtpMuxConnectorConfig::standard(bind)
-                .with_obfuscation_key(Some(::rtp_mux::ObfuscationKey::from_bytes(
+            let connector_config = initiator_connector_config(
+                bind,
+                Some(::rtp_mux::ObfuscationKey::from_bytes(
                     *ctx.registration_crypto.key(),
-                )))
-                .with_zero_nonce_prefix(self.zero_nonce_prefix);
-            let bulk_port = self.ports.bulk_port();
-            connector_config.bulk_addr = Arc::new(move |interactive: SocketAddr| {
-                Ok(SocketAddr::new(interactive.ip(), bulk_port))
-            });
+                )),
+                self.zero_nonce_prefix,
+                self.ports.bulk_port(),
+            );
             match ::rtp_mux::connect_bidirectional_session(addr, connector_config).await {
                 Ok(session) => {
                     let (opener, accepter, pair, driver) = session.into_parts();
@@ -287,14 +322,13 @@ impl ReverseTunnelResponderTransport for RtpMuxReverseTunnelResponderTransport {
         ));
         let server = ::rtp_mux::RtpMuxServer::bind(
             interactive_addr,
-            ::rtp_mux::RtpMuxServerConfig {
-                obfuscation_key: Some(::rtp_mux::ObfuscationKey::from_bytes(
+            responder_server_config(
+                Some(::rtp_mux::ObfuscationKey::from_bytes(
                     *obfuscation_key.key(),
                 )),
-                zero_nonce_prefix: self.zero_nonce_prefix,
+                self.zero_nonce_prefix,
                 bulk_listen_addr,
-                ..Default::default()
-            },
+            ),
         )
         .await?;
         let handler =
@@ -431,5 +465,21 @@ impl ReverseTunnelStreamOpener for RtpMuxOpener {
             .await
             .map_err(|error| io::Error::other(format!("{error:?}")))?;
         Ok((reader, writer))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reverse_tunnel_rtp_mux_paths_use_the_process_cc_hub() {
+        let process_hub = super::super::process_cc_hub();
+        assert!(Arc::ptr_eq(&initiator_cc_hub(), &process_hub));
+        assert!(Arc::ptr_eq(&responder_cc_hub(), &process_hub));
+        let initiator = initiator_connector_config(Arc::new(|peer| peer), None, false, 123);
+        assert!(initiator.cc_link.is_some());
+        let responder = responder_server_config(None, false, None);
+        assert!(responder.cc_link.is_some());
     }
 }

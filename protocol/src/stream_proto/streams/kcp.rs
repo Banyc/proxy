@@ -349,7 +349,6 @@ pub fn hop_config(
 pub fn build_connector(
     config: common::connect::ConnectorBindReader,
     _reset: common::connect::ConnectorResetSignal,
-    _cc_link: Option<rtp::cc::CcSignalHub>,
     _drivers: &mut tokio::task::JoinSet<common::error::AnyResult>,
 ) -> (
     Arc<dyn common::proxy_runtime::connect::stream::StreamConnect>,
@@ -367,11 +366,7 @@ impl crate::proxy_server::ProxyServerConfigKind for KcpProxyServerConfig {
     type ConnHandler = StreamProxyConnHandler;
     type Server = KcpServer<StreamProxyConnHandler>;
     type Builder = KcpProxyServerBuilder;
-    fn into_builder(
-        self,
-        context: &Runtime,
-        _cc_link: Option<rtp::cc::CcSignalHub>,
-    ) -> Self::Builder {
+    fn into_builder(self, context: &Runtime) -> Self::Builder {
         KcpProxyServerConfig::into_builder(self, context.stream.clone())
     }
 }

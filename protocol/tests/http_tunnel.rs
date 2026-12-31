@@ -1,12 +1,6 @@
 //! End-to-end exercise of the HTTP access server over real TCP sockets: the
 //! production handler is bound through its real `TcpServer` and driven by a
 //! raw HTTP/1.1 client, asserting byte-exact CONNECT tunnelling, byte-exact
-//! non-CONNECT proxying, the blocked-ruleset rejection, and the failure of a
-//! refused upstream.
-//!
-//! All listeners bind `127.0.0.1:0`; the test reads the actual port, so it
-//! never races a fixed port. Every background task lives in the test's
-//! `JoinSet`, which aborts the lot when the test returns.
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
@@ -79,7 +73,6 @@ fn stream_context(tasks: &mut Tasks) -> StreamRuntime {
     let connector_table = Arc::new(build_concrete_stream_connector_table(
         connector_config,
         ConnectorResetSignal(Notify::new()),
-        None,
         &mut connector_drivers,
         &udp_connector,
     ));
@@ -561,8 +554,6 @@ async fn an_upgrade_response_is_tunnelled_after_the_101() {
 /// A minimal `tracing::Subscriber` that renders every event's fields to an
 /// in-memory buffer, so a test can assert the *content* of the HTTP proxy's
 /// failure reports (which upstream-error arm a peer actually drove). Testing
-/// runs on a current-thread runtime share the thread-local default with
-/// every spawned task.
 #[derive(Default)]
 struct CaptureVisitor {
     parts: Vec<String>,
@@ -652,7 +643,6 @@ async fn wait_for_log(needle: &str) -> bool {
 /// A non-CONNECT GET whose upstream connect is refused must report the
 /// failure through the per-request reporter: the captured log carries the
 /// `http_tunnel_proxy_failed` event with the attempted upstream, and the
-/// client is not left hanging on a half-open tunnel.
 #[tokio::test(flavor = "current_thread")]
 async fn non_connect_get_to_a_refused_upstream_reports_the_failure() {
     let mut tasks = Tasks::new();
@@ -662,8 +652,6 @@ async fn non_connect_get_to_a_refused_upstream_reports_the_failure() {
     let mut stream = TcpStream::connect(server_addr).await.unwrap();
     let request = "GET http://127.0.0.1:1/ HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\n";
     stream.write_all(request.as_bytes()).await.unwrap();
-    // The upstream connect fails; the request must terminate rather than
-    // hang, and the failure must be reported with the refused destination.
     let ended = tokio::time::timeout(Duration::from_secs(10), async {
         let mut byte = [0u8; 1];
         loop {
@@ -692,8 +680,6 @@ async fn non_connect_get_to_a_refused_upstream_reports_the_failure() {
 /// A TCP peer that accepts the connection and closes it without answering
 /// is an upstream that fails while the request is in flight: hyper's http1
 /// client surfaces both an immediate close and a garbage response at the
-/// request-send stage, so the request reports an `UpstreamRequestSend`
-/// error (with the failure one-shot, so exactly one event is emitted).
 #[tokio::test(flavor = "current_thread")]
 async fn an_origin_that_gives_up_is_a_request_send_failure() {
     let mut tasks = Tasks::new();
@@ -703,13 +689,11 @@ async fn an_origin_that_gives_up_is_a_request_send_failure() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin_addr = listener.local_addr().unwrap();
         if closing == 0 {
-            // Close immediately after accepting.
             tasks.spawn(async move {
                 let (stream, _) = listener.accept().await.unwrap();
                 drop(stream);
             });
         } else {
-            // Read the request head, then close without answering.
             tasks.spawn(async move {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut head = Vec::new();
@@ -730,8 +714,6 @@ async fn an_origin_that_gives_up_is_a_request_send_failure() {
         let mut stream = TcpStream::connect(server_addr).await.unwrap();
         let request = format!("GET http://{origin_addr}/ HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n");
         stream.write_all(request.as_bytes()).await.unwrap();
-        // The client ends when the proxy closes the failed request; the
-        // failure must be reported with the dead upstream address.
         let _ = tokio::time::timeout(Duration::from_secs(10), async {
             let mut byte = [0u8; 1];
             loop {
@@ -760,14 +742,11 @@ async fn an_origin_that_gives_up_is_a_request_send_failure() {
 /// A TCP peer that reads the request head and then closes without answering
 /// fails at the request-send stage: the error is reported as
 /// `UpstreamRequestSend`, proving the handshake succeeded and the request
-/// itself hit a dead connection.
 #[tokio::test(flavor = "current_thread")]
 async fn an_origin_that_reads_then_gives_up_is_a_request_send_failure() {
     let mut tasks = Tasks::new();
     capture_http_logs();
     let server_addr = spawn_http_access(&mut tasks, direct_route_table()).await;
-    // An origin that reads the full request head, then drops the connection
-    // without answering.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin_addr = listener.local_addr().unwrap();
     tasks.spawn(async move {
@@ -824,7 +803,6 @@ async fn a_non_connect_response_records_the_stream_session() {
     let connector_table = Arc::new(build_concrete_stream_connector_table(
         connector_config,
         ConnectorResetSignal(Notify::new()),
-        None,
         &mut connector_drivers,
         &udp_connector,
     ));
@@ -879,9 +857,6 @@ async fn a_non_connect_response_records_the_stream_session() {
         .unwrap();
     assert_eq!(&got, body);
 
-    // The response's session guard must be live in the table before the
-    // retention deadline drops it; render the table and check the session
-    // carrying this origin's address and the destination.
     let view = session_table
         .to_view("sort start_ms")
         .expect("the session table must render")

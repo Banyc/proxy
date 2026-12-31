@@ -8,7 +8,6 @@ use common::{
     lifecycle::retention::RetentionActor,
     lifecycle::suspend::spawn_suspend_watcher,
 };
-use rtp::cc::CcSignalHub;
 use server::{
     ServeContext,
     config::{multi_file_config::MultiFileConfigReader, spawn_watch_tasks},
@@ -45,9 +44,6 @@ async fn main() -> AnyResult {
     // Entry contract: a config that cannot be read, parsed or validated must
     // fail here, before the process spawns a watcher thread, opens a CSV log,
     // or binds the monitoring listener — and before the serve loop binds the
-    // config's own listeners. Without this, a mistyped word on the command
-    // line is taken as a config path and the process performs that start-up
-    // work before noticing the file is not there.
     server::read_validated_config(&args.config_file_paths).await?;
     if let Some(path) = args.record_dir {
         common::proxy_runtime::log::stream::init_logger(path.clone());
@@ -65,7 +61,6 @@ async fn main() -> AnyResult {
     #[cfg(feature = "dhat-heap")]
     let profiler = dhat::Profiler::new_heap();
 
-    // Monitoring
     let serve_context: ServeContext;
     if let Some(monitor_addr) = args.monitor_listen_addr {
         let router = Router::new();
@@ -100,7 +95,6 @@ async fn main() -> AnyResult {
             config_changed,
             system_resume,
             retention,
-            cc_link: CcSignalHub::new(),
         };
     } else {
         serve_context = ServeContext {
@@ -109,7 +103,6 @@ async fn main() -> AnyResult {
             config_changed,
             system_resume,
             retention,
-            cc_link: CcSignalHub::new(),
         };
     }
 
@@ -120,14 +113,6 @@ async fn main() -> AnyResult {
         tokio::select! {
             res = &mut serving => break res.map_err(Into::into),
             Some(res) = process_tasks.join_next() => {
-                // Root-process actors are expected to run for the process's
-                // entire lifetime; any exit — clean completion, failure,
-                // cancellation, or join failure — is fatal. Panics are
-                // re-resumed so they propagate with their original backtrace.
-                // Surfacing this as an error (rather than the previous
-                // log-only behaviour) ensures the service is restarted by the
-                // surrounding supervisor instead of running permanently
-                // without the dead actor.
                 if let Err(error) = handle_root_task_exit(res) {
                     error!(%error, "Root process task exited; shutting down");
                     break Err(error.into());
@@ -135,17 +120,10 @@ async fn main() -> AnyResult {
             }
         }
     };
-    // Process-root epilog: abort and reap every remaining process task,
-    // converting each completed exit through the root-task handler, logging
-    // it, and replacing the outcome only while it is still `Ok` — the
-    // already-selected root outcome (serve failure or a fatal process-task
-    // exit) wins over later ordinary children.
     let mut outcome = root_outcome;
     common::lifecycle::task_scope::abort_and_reap_with(&mut process_tasks, |exit| {
         if let Err(error) = handle_root_task_exit(Ok(exit)) {
             error!(%error, "Root process task exited during shutdown");
-            // Replace the outcome only while it is still `Ok`: the
-            // already-selected root outcome wins over later children.
             if outcome.is_ok() {
                 outcome = Err(error.into());
             }

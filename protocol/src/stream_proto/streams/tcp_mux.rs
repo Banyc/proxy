@@ -374,11 +374,7 @@ impl crate::proxy_server::ProxyServerConfigKind for TcpMuxProxyServerConfig {
     type ConnHandler = MuxProxyHandler;
     type Server = TcpMuxServer<MuxProxyHandler>;
     type Builder = TcpMuxProxyServerBuilder;
-    fn into_builder(
-        self,
-        context: &Runtime,
-        _cc_link: Option<rtp::cc::CcSignalHub>,
-    ) -> Self::Builder {
+    fn into_builder(self, context: &Runtime) -> Self::Builder {
         TcpMuxProxyServerConfig::into_builder(self, context.clone())
     }
 }
@@ -483,7 +479,6 @@ pub fn hop_config(
 pub fn build_connector(
     config: common::connect::ConnectorBindReader,
     reset: common::connect::ConnectorResetSignal,
-    _cc_link: Option<rtp::cc::CcSignalHub>,
     drivers: &mut tokio::task::JoinSet<common::error::AnyResult>,
 ) -> (
     Arc<dyn common::proxy_runtime::connect::stream::StreamConnect>,

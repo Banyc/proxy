@@ -31,7 +31,7 @@ impl RtpMuxConnector {
     pub fn new(
         config: ConnectorBindReader,
         reset: ConnectorResetSignal,
-        cc_link: Option<rtp::cc::CcSignalHub>,
+        cc_link: Arc<rtp::cc::CcSignalHub>,
     ) -> (Self, MuxConnectorDriver) {
         let bulk_ports = Arc::new(RwLock::new(HashMap::new()));
         let addr_bulk_ports = Arc::clone(&bulk_ports);
@@ -45,9 +45,8 @@ impl RtpMuxConnector {
                 }
             });
         // The process-level per-egress-path congestion-signalling router,
-        // shared with every other connector and server in this process. The
-        // `server` always passes `Some`, so this is on for every mux session.
-        connector_config.cc_link = cc_link;
+        // shared with every other connector and server in this process.
+        connector_config.cc_link = Some((*cc_link).clone());
         let (inner, inner_driver) = ::rtp_mux::RtpMuxConnector::with_config(connector_config);
         let inner = Arc::new(inner);
         let reset_driver = {
@@ -225,13 +224,12 @@ impl HasIoAddr for ProxyRtpMuxClientStream {
 pub fn build_connector(
     config: common::connect::ConnectorBindReader,
     reset: common::connect::ConnectorResetSignal,
-    cc_link: Option<rtp::cc::CcSignalHub>,
     drivers: &mut tokio::task::JoinSet<common::error::AnyResult>,
 ) -> (
     Arc<dyn common::proxy_runtime::connect::stream::StreamConnect>,
     Option<Arc<dyn common::proxy_runtime::connect::udp::UdpMuxDialer>>,
 ) {
-    let (connector, driver) = RtpMuxConnector::new(config, reset, cc_link);
+    let (connector, driver) = RtpMuxConnector::new(config, reset, super::process_cc_hub());
     crate::stream_proto::streams::mux::spawn_mux_connector(connector, driver, drivers)
 }
 

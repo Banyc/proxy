@@ -27,7 +27,6 @@ use protocol::{
     route::{HopConfig, StreamPoolBuilder},
     stream_proto::connect::build_concrete_stream_connector_table,
 };
-use rtp::cc::CcSignalHub;
 use serde::Deserialize;
 use swap::Swap;
 use thiserror::Error;
@@ -47,10 +46,6 @@ pub struct ServeContext {
     pub config_changed: ConfigChangeSignal,
     pub system_resume: SystemResumeSignal,
     pub retention: RetentionActorSender,
-    /// The process-scoped per-egress-path congestion-signalling router
-    /// (`rtp::cc`), built once by `main` and shared by every connector and
-    /// server in the process. It routes one presence flag (an interactive lane
-    pub cc_link: CcSignalHub,
 }
 impl ServeContext {
     /// The connector-reset authority.
@@ -95,8 +90,6 @@ where
         ReloadStep, ServerReloadMachine, commit_reload, drive_reload, prepare_reload,
     };
 
-    // The process-scoped per-egress-path congestion-signalling router,
-    let process_cc_link = serve_context.cc_link.clone();
     let config_reader = Arc::new(config_reader);
     let (session_spawner, mut session_rx) = SessionSpawner::channel();
     let mut sessions = tokio::task::JoinSet::new();
@@ -120,7 +113,6 @@ where
     let stream_connector_table = Arc::new(build_concrete_stream_connector_table(
         connector_config_reader.clone(),
         connector_reset,
-        Some(process_cc_link.clone()),
         &mut server_tasks,
         &udp_connector,
     ));
@@ -150,7 +142,6 @@ where
         server_loader.snapshot(),
         cancellation.clone(),
         runtime.clone(),
-        Some(process_cc_link.clone()),
     )
     .await?;
     let (guard, commit_error) = commit_reload(
@@ -185,7 +176,6 @@ where
                             server_loader.snapshot(),
                             CancellationToken::new(),
                             runtime.clone(),
-                            Some(process_cc_link.clone()),
                         )));
                     }
                     Ok(ReloadStep::Prepared(result)) => match result {
@@ -383,7 +373,6 @@ mod tests {
             config_changed: config_changed.clone(),
             system_resume: system_resume.clone(),
             retention,
-            cc_link: CcSignalHub::new(),
         };
         let mut reset = serve_context.connector_reset().0.subscription();
 
@@ -424,8 +413,8 @@ mod tests {
     }
 
     /// The release notes in `local/deploy/deploy.toml` say the process-wide
-    /// interactive/bulk CC signal hub (`rtp::cc::CcSignalHub`) is wired
-    /// unconditionally and that no configuration key disables it: `main`
+    /// interactive/bulk CC signal hub is wired unconditionally and that no
+    /// configuration key disables it: `main`
     #[test]
     fn the_config_schema_has_no_key_that_can_disable_the_cc_signal_hub() {
         for section in ["cc_link", "cc-link", "nic"] {
