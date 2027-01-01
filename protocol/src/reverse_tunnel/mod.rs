@@ -5,6 +5,7 @@
 mod initiator;
 mod loading;
 mod responder;
+pub mod tcp;
 pub mod transport;
 pub(crate) mod wire;
 

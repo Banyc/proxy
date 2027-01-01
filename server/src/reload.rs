@@ -165,7 +165,7 @@ where
         .map_err(ServerServeError::Config)?;
 
     let stream_conn = config.stream.upstream;
-    let udp_conn = config.udp.upstream;
+    let datagram_conn = config.udp.upstream;
 
     let stream_tracer: Arc<dyn ProbeRtt<HopConfig> + Send + Sync> =
         Arc::new(StreamTracer::new(runtime.stream.clone()));
@@ -192,7 +192,7 @@ where
         cancellation.clone(),
         runtime.clone(),
         &stream_conn,
-        &udp_conn,
+        &datagram_conn,
     )
     .await
     .map_err(ServerServeError::Load)?;

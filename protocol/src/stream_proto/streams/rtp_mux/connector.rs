@@ -18,9 +18,7 @@ use std::{
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::stream_proto::streams::mux::{
-    ConnectorDriverError, MuxConnectorDriver, MuxFlowKind, write_flow_kind,
-};
+use crate::mux_contract::{ConnectorDriverError, MuxConnectorDriver, MuxFlowKind, write_flow_kind};
 #[derive(Debug)]
 pub struct RtpMuxConnector {
     inner: Arc<::rtp_mux::RtpMuxConnector>,
@@ -227,7 +225,7 @@ pub fn build_connector(
     drivers: &mut tokio::task::JoinSet<common::error::AnyResult>,
 ) -> crate::stream_proto::protos::StreamProtocolConnector {
     let (connector, driver) = RtpMuxConnector::new(config, reset, super::process_cc_hub());
-    crate::stream_proto::streams::mux::spawn_mux_connector(connector, driver, drivers)
+    crate::mux_contract::spawn_mux_connector(connector, driver, drivers)
 }
 
 pub const STREAM_SPEC: crate::stream_proto::protos::StreamProtocolSpec =

@@ -32,7 +32,7 @@ use tracing::{instrument, warn};
 pub const TCP_MUX_PROTOCOL: &str = "tcpmux";
 pub const TCP_MUX_BLOCK_NAME: &str = "tcp_mux";
 
-use crate::stream_proto::streams::mux::{
+use crate::mux_contract::{
     AddressedMuxStream, ConnectRequestTx, ConnectorDriverError, MuxConnectorDriver, MuxFlowKind,
     MuxProxyConnHandler, MuxProxyHandler, SocketAddrPair, connect_request_channel,
     dispatch_mux_flow, run_mux_accepter, run_mux_connector, server_mux_config, write_flow_kind,
@@ -482,7 +482,7 @@ pub fn build_connector(
     drivers: &mut tokio::task::JoinSet<common::error::AnyResult>,
 ) -> crate::stream_proto::protos::StreamProtocolConnector {
     let (connector, driver) = TcpMuxConnector::new(config, reset);
-    crate::stream_proto::streams::mux::spawn_mux_connector(connector, driver, drivers)
+    crate::mux_contract::spawn_mux_connector(connector, driver, drivers)
 }
 
 pub const STREAM_SPEC: crate::stream_proto::protos::StreamProtocolSpec =

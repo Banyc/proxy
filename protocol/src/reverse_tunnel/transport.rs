@@ -15,7 +15,7 @@ use tokio_chacha20::config::{Config, ConfigBuilder};
 use super::{
     loading::BuildError, responder::ReverseTunnelResponderHandler, wire::ReverseTunnelSessionError,
 };
-use crate::stream_proto::streams::mux::SocketAddrPair;
+use crate::mux_contract::SocketAddrPair;
 
 /// Context passed to a transport when establishing one initiator session.
 pub struct ReverseTunnelInitiatorContext {

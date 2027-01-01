@@ -25,8 +25,8 @@ use thiserror::Error;
 mod connector;
 pub mod reverse_tunnel;
 mod server;
-pub use super::mux::{ConnectorDriverError, MuxConnectorDriver};
-use crate::stream_proto::streams::mux::MuxProxyHandler;
+use crate::mux_contract::MuxProxyHandler;
+pub use crate::mux_contract::{ConnectorDriverError, MuxConnectorDriver};
 pub use connector::{RtpMuxConnector, STREAM_SPEC};
 pub use server::{RtpMuxServer, ServeError};
 

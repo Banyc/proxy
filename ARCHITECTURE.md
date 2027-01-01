@@ -16,7 +16,10 @@ Each protocol module owns its own facts and behavior:
 | Stream connector registration | each stream protocol module | `STREAM_PROTOS` rows carry module-owned names and connector builders |
 | Reverse-tunnel physical transport | transport adapter in the owning transport module | `reverse_tunnel::transport` traits for endpoint config, initiator session, responder server |
 | Mux UDP flow handling | `udp_proto` adapter | `mux::MuxUdpFlowHandler` trait; shared mux has no concrete `rtp_mux` dependency and requires a non-optional UDP flow handler |
+| Shared mux contract | `protocol::mux_contract` | neutral flow-kind framing, `SocketAddrPair`, `MuxProxyHandler`/`MuxUdpFlowHandler`, mux configs and connector/server plumbing; no concrete protocol module dependency |
 | Plain TCP ingress / TCP destination route | `protocol::transport::tcp` | shared raw-TCP listener, stream wrapper, `TCP_PROTOCOL` constant, route constructor |
+| Reverse-tunnel TCP adapter | `protocol::reverse_tunnel::tcp` | reverse-tunnel TCP transport spec, initiator/responder adapters and session handling; shared `transport::tcp` has no reverse-tunnel dependency |
+| Datagram access parameter | generic `access_server` + `udp_proto` | `datagram_conn` is a neutral connection-map parameter; UDP section config/tracer/registries stay in `udp_proto` |
 | Stream protocol registry | `protocol::stream_proto::protos` | registration table over module-owned protocol descriptors; each row returns explicit `StreamProtocolConnector::{StreamOnly, StreamAndUdpMux}`, never `Option<UdpMuxDialer>` |
 | Server config composition | each protocol config type | `ProxyServerConfigKind`/`AccessServerConfigKind` registration rows; configs own listen schema, validation, builder and preparation; central files only compose loaders |
 | Generic UDP datagram transport | `common::udp_runtime`, `common::proxy_runtime::*udp*` | accepted shared datagram contract (lossy, truncatable, limited-size packets, analogous to raw IP); not protocol-specific proxy behavior |

@@ -451,6 +451,18 @@ mod tests {
     }
 
     #[test]
+    fn the_access_server_udp_section_keeps_its_schema_key() {
+        let _config = server_config("[access_server.udp.conn_selector.default]\nchains = []\n");
+        assert!(
+            toml::from_str::<ServerConfig>(
+                "[access_server.udp.conn_selector.default]\nroute_table = {}\n"
+            )
+            .is_err(),
+            "dead udp route_table schema must remain rejected"
+        );
+    }
+
+    #[test]
     fn old_top_level_endpoint_addresses_are_rejected_by_server_config() {
         for bad in [
             "[stream.upstream.hop]\naddress = \"tcp://127.0.0.1:1\"\ntcp = { header_key = \"aGVsbG8\" }\n",

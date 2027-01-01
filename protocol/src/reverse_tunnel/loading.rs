@@ -74,7 +74,7 @@ struct ResponderSeed {
 }
 
 static TRANSPORT_SPECS: &[&dyn ReverseTunnelTransportSpec] = &[
-    &crate::transport::tcp::ReverseTunnelTcpSpec,
+    &crate::reverse_tunnel::tcp::ReverseTunnelTcpSpec,
     &crate::stream_proto::streams::rtp_mux::reverse_tunnel::ReverseTunnelRtpMuxSpec,
 ];
 

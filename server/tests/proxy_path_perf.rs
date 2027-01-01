@@ -21,7 +21,7 @@ use common::{
     proxy_runtime::{addr::RouteAddr, header::StreamRequestHeader},
 };
 use netem_test::{NetemConfig, NetemPair};
-use protocol::stream_proto::streams::mux::{MuxFlowKind, write_flow_kind};
+use protocol::mux_contract::{MuxFlowKind, write_flow_kind};
 use rtp_mux::{
     LaneClass, ObfuscationKey, RtpMuxConnector, RtpMuxConnectorConfig, RtpMuxServer,
     RtpMuxServerConfig, SessionSpawner,

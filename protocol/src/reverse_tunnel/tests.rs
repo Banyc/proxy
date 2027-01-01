@@ -1,15 +1,15 @@
 #![allow(clippy::disallowed_methods)]
 use super::ReverseTunnelTransport;
 use super::*;
+use crate::reverse_tunnel::tcp::{
+    TcpReverseTunnelInitiatorTransport, TcpReverseTunnelResponderServer,
+    TcpReverseTunnelResponderTransport,
+};
 use crate::route::RouteChain;
 use crate::stream_proto::streams::rtp_mux::RtpMuxPorts;
 use crate::stream_proto::streams::rtp_mux::reverse_tunnel::{
     RtpMuxReverseTunnelInitiatorTransport, RtpMuxReverseTunnelResponderServer,
     RtpMuxReverseTunnelResponderTransport,
-};
-use crate::transport::tcp::{
-    TcpReverseTunnelInitiatorTransport, TcpReverseTunnelResponderServer,
-    TcpReverseTunnelResponderTransport,
 };
 use ae::anti_replay::{ReplayValidator, TimeValidator};
 use bytes::BytesMut;

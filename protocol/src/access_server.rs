@@ -203,7 +203,7 @@ macro_rules! access_server_kinds {
             cancellation: CancellationToken,
             context: Runtime,
             stream_conn: &HashMap<Arc<str>, HopConfig>,
-            udp_conn: &HashMap<Arc<str>, HopConfig>,
+            datagram_conn: &HashMap<Arc<str>, HopConfig>,
         ) -> Result<PreparedAccessServer, AnyError> {
             let matcher = Arc::new(config.matcher);
             let stream_tracer: Arc<dyn ProbeRtt<HopConfig> + Send + Sync> =
@@ -230,7 +230,7 @@ macro_rules! access_server_kinds {
             )?;
             let datagram = <$datagram_module as AccessDatagramModule>::prepare(
                 config.datagram,
-                udp_conn,
+                datagram_conn,
                 Arc::clone(&matcher),
                 &context.stream.connector_table,
                 cancellation,

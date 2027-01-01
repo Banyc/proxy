@@ -24,12 +24,12 @@ mod tests {
         stream_runtime::pool::StreamConnPool,
         udp_runtime::PACKET_BUFFER_LENGTH,
     };
+    use protocol::mux_contract::MuxProxyHandler;
     use protocol::route::HopConfig;
     use protocol::stream_proto::streams::rtp_mux::RtpMuxPorts;
     use protocol::stream_proto::{
         connect::build_concrete_stream_connector_table,
         streams::{
-            mux::MuxProxyHandler,
             rtp_mux::{build_rtp_mux_proxy_server, process_cc_hub},
             tcp_mux::build_tcp_mux_proxy_server,
         },

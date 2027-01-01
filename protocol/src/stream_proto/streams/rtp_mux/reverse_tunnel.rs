@@ -11,6 +11,7 @@ use serde::Deserialize;
 use tokio_chacha20::config::ConfigBuilder;
 use tracing::warn;
 
+use crate::mux_contract::SocketAddrPair;
 use crate::reverse_tunnel::{
     BuildError, REVERSE_TUNNEL_RTP_PROTOCOL, ReverseTunnelResponderHandler,
     transport::{
@@ -21,7 +22,6 @@ use crate::reverse_tunnel::{
     },
     wire::{ReverseTunnelSessionError, send_registration},
 };
-use crate::stream_proto::streams::mux::SocketAddrPair;
 
 use super::{RTP_MUX_BLOCK_NAME, RTP_MUX_PROTOCOL, RtpMuxPorts, parse_rtpmux_host};
 

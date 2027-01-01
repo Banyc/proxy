@@ -1,7 +1,6 @@
 //! The responder side of a reverse tunnel: validates the initiator's
 //! registration and registers named stream/UDP connectors on the incoming
-//! tunnel. Physical listeners and transport sessions live in the transport
-//! modules implementing [`super::transport::ReverseTunnelResponderTransport`].
+//! tunnel; physical listeners live in the transport modules.
 
 use std::{io, sync::Arc, time::Instant};
 
@@ -21,9 +20,7 @@ use common::{
 use metrics::{counter, gauge};
 use tokio_chacha20::config::Config;
 
-use crate::stream_proto::streams::mux::{
-    AddressedMuxStream, MuxFlowKind, SocketAddrPair, write_flow_kind,
-};
+use crate::mux_contract::{AddressedMuxStream, MuxFlowKind, SocketAddrPair, write_flow_kind};
 
 use super::{
     loading::BuildError,

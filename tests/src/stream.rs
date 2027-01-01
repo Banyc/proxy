@@ -29,6 +29,7 @@ mod tests {
             pool::{StreamConnPool, connect_with_pool},
         },
     };
+    use protocol::mux_contract::{MuxProxyConnHandler, MuxProxyHandler, MuxUdpFlowHandler};
     use protocol::route::{HopConfig, RouteSelector};
     use protocol::stream_proto::streams::rtp_mux::{RtpMuxPorts, process_cc_hub};
     use protocol::stream_proto::streams::{
@@ -40,7 +41,6 @@ mod tests {
         streams::{
             kcp::build_kcp_proxy_server,
             mptcp::build_mptcp_proxy_server,
-            mux::{MuxProxyConnHandler, MuxProxyHandler, MuxUdpFlowHandler},
             rtp::build_rtp_proxy_server,
             rtp_mux::build_rtp_mux_proxy_server,
             tcp::{
@@ -68,7 +68,7 @@ mod tests {
             &self,
             _reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
             _writer: Box<dyn tokio::io::AsyncWrite + Unpin + Send>,
-            _addr: protocol::stream_proto::streams::mux::SocketAddrPair,
+            _addr: protocol::mux_contract::SocketAddrPair,
         ) -> common::error::AnyResult {
             Ok(())
         }

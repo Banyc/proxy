@@ -19,7 +19,7 @@ use common::{
 use metrics::counter;
 use tracing::warn;
 
-use crate::stream_proto::streams::mux::{
+use crate::mux_contract::{
     AddressedMuxStream, MuxProxyConnHandler, MuxUdpFlowHandler, SocketAddrPair, dispatch_mux_flow,
 };
 

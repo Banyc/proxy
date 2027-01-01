@@ -1093,7 +1093,7 @@ The default-tier tests pinning this are in `protocol::route`,
 
 ## Locality cleanup: mux boundary and module-owned composition
 
-The shared mux layer is transport-agnostic: `stream_proto::streams::mux` has
+The shared mux layer is transport-agnostic and lives in the neutral `mux_contract` module: it has
 no concrete `rtp_mux` dependency (the `rtp_mux::SocketAddrPair` conversion
 lives in `streams::rtp_mux::server`), and `MuxProxyHandler`/
 `MuxProxyConnHandler` carry a non-optional `MuxUdpFlowHandler` — dispatch has
@@ -1194,6 +1194,29 @@ ignored; protocol 97 lib + integration suites passed; server 31 lib +
 integration suites passed; tests 43 passed/1 ignored; check-ignored and
 check-clock-seam passed; ax gate 0 findings. Logs are under
 `perf/isp-udp-cap/battery/proxy-*-v0.0.112*.log`. Pre-existing must-run
+battery reds remain disclosed and are not claimed as passes.
+
+## Neutral shared mux contract, split reverse-tunnel TCP adapter, and datagram access parameter
+
+The shared mux contract lives in the neutral `protocol::mux_contract` module
+(`protocol/src/mux_contract.rs`) outside the concrete stream-protocol tree;
+`reverse_tunnel` and the TCP reverse-tunnel adapter import it instead of
+`stream_proto::streams::mux`. The reverse-tunnel TCP adapter lives in
+`protocol::reverse_tunnel::tcp`; `protocol::transport::tcp` owns only the
+shared raw-TCP listener, stream wrapper, `TCP_PROTOCOL` constant, and route
+constructor (no reverse-tunnel imports). Generic `access_server::prepare`
+and server reload name the datagram connection map `datagram_conn`; the UDP
+section config, tracer, selector and registries remain in `udp_proto`.
+
+Default-tier tests pinning this include the moved mux contract tests,
+`server::tests::the_access_server_udp_section_keeps_its_schema_key`, and
+the reverse-tunnel TCP/RTP adapter tests. No tri-mandate bound is touched.
+
+Verification (v0.0.113): fmt passed; clippy exited 0; common 250 passed/1
+ignored; protocol 97 lib + integration suites passed; server 32 lib +
+integration suites passed; tests 43 passed/1 ignored; check-ignored and
+check-clock-seam passed; ax gate 0 findings. Logs under
+`perf/isp-udp-cap/battery/proxy-*-v0.0.113*.log`. Pre-existing must-run
 battery reds remain disclosed and are not claimed as passes.
 
 ## Explicit rtp_mux ports and protocol-local hop behavior

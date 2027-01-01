@@ -106,14 +106,14 @@ impl<H: common::route::RouteHop> common::route::ProbeRtt<H> for UdpTracer {
 /// Concrete mux UDP-flow adapter: owns the UDP protocol handler behind the
 /// shared mux abstraction.
 #[async_trait::async_trait]
-impl crate::stream_proto::streams::mux::MuxUdpFlowHandler
+impl crate::mux_contract::MuxUdpFlowHandler
     for common::proxy_runtime::conn_handler::udp::UdpProxyConnHandler
 {
     async fn handle_udp_flow(
         &self,
         reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
         writer: Box<dyn tokio::io::AsyncWrite + Unpin + Send>,
-        addr: crate::stream_proto::streams::mux::SocketAddrPair,
+        addr: crate::mux_contract::SocketAddrPair,
     ) -> common::error::AnyResult {
         let connection = common::proxy_runtime::connect::udp::UdpConnection::mux_io(
             reader,
@@ -141,7 +141,7 @@ pub fn build_mux_udp_handler(
     payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
     udp_context: common::proxy_runtime::context::UdpRuntime,
     allow_loopback: bool,
-) -> Result<Box<dyn crate::stream_proto::streams::mux::MuxUdpFlowHandler>, MuxUdpBuildError> {
+) -> Result<Box<dyn crate::mux_contract::MuxUdpFlowHandler>, MuxUdpBuildError> {
     let header_crypto = header_key
         .build()
         .map_err(|e| MuxUdpBuildError::HeaderCrypto(e.source.to_string()))?;
@@ -171,7 +171,7 @@ pub fn assemble_mux_proxy_handler(
     payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
     udp_context: common::proxy_runtime::context::UdpRuntime,
     allow_loopback: bool,
-) -> Result<crate::stream_proto::streams::mux::MuxProxyHandler, MuxUdpBuildError> {
+) -> Result<crate::mux_contract::MuxProxyHandler, MuxUdpBuildError> {
     let udp = build_mux_udp_handler(header_key, payload_key, udp_context, allow_loopback)?;
-    Ok(crate::stream_proto::streams::mux::MuxProxyHandler { stream, udp })
+    Ok(crate::mux_contract::MuxProxyHandler { stream, udp })
 }

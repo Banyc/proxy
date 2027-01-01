@@ -13,7 +13,7 @@ use std::{
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::stream_proto::streams::mux::{MuxProxyConnHandler, SocketAddrPair, dispatch_mux_flow};
+use crate::mux_contract::{MuxProxyConnHandler, SocketAddrPair, dispatch_mux_flow};
 
 impl From<::rtp_mux::SocketAddrPair> for SocketAddrPair {
     fn from(value: ::rtp_mux::SocketAddrPair) -> Self {
