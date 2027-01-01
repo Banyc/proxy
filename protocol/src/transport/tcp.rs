@@ -241,6 +241,9 @@ impl ReverseTunnelResponderTransport for TcpReverseTunnelResponderTransport {
     fn header_key(&self) -> &ConfigBuilder {
         &self.header_key
     }
+    fn responder_identity(&self) -> Arc<str> {
+        Arc::from(self.listen_addr.to_string())
+    }
     async fn build_server(
         &self,
         runtime: Runtime,

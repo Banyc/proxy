@@ -9,7 +9,7 @@ use common::{
     },
 };
 
-use super::protos::STREAM_PROTOS;
+use super::protos::{STREAM_PROTOS, StreamProtocolConnector};
 
 /// Build the concrete [`StreamConnectorTable`] and spawn every connector
 /// driver into the supplied `drivers` `JoinSet`.
@@ -23,10 +23,13 @@ pub fn build_concrete_stream_connector_table(
     let init: Vec<(&'static str, Arc<dyn StreamConnect>)> = STREAM_PROTOS
         .iter()
         .map(|spec| {
-            let (connector, dialer) = (spec.build)(config.clone(), reset.clone(), drivers);
-            if let Some(dialer) = dialer {
-                udp_connector.register_dialer(Arc::from(spec.name), dialer);
-            }
+            let connector = match (spec.build)(config.clone(), reset.clone(), drivers) {
+                StreamProtocolConnector::StreamOnly(stream) => stream,
+                StreamProtocolConnector::StreamAndUdpMux { stream, dialer } => {
+                    udp_connector.register_dialer(Arc::from(spec.name), dialer);
+                    stream
+                }
+            };
             (spec.name, connector)
         })
         .collect();

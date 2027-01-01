@@ -5,11 +5,19 @@ use common::{
     error::AnyResult,
     proxy_runtime::connect::{stream::StreamConnect, udp::UdpMuxDialer},
 };
+pub enum StreamProtocolConnector {
+    StreamOnly(Arc<dyn StreamConnect>),
+    StreamAndUdpMux {
+        stream: Arc<dyn StreamConnect>,
+        dialer: Arc<dyn UdpMuxDialer>,
+    },
+}
+
 pub type StreamConnectorBuilder = fn(
     ConnectorConfigReader,
     ConnectorResetSignal,
     &mut tokio::task::JoinSet<AnyResult>,
-) -> (Arc<dyn StreamConnect>, Option<Arc<dyn UdpMuxDialer>>);
+) -> StreamProtocolConnector;
 
 #[derive(Clone, Copy)]
 pub struct StreamProtocolSpec {
@@ -52,5 +60,32 @@ mod tests {
         dedup.sort_unstable();
         dedup.dedup();
         assert_eq!(dedup.len(), names.len(), "duplicate stream protocol row");
+    }
+
+    #[tokio::test]
+    async fn stream_protocol_rows_declare_their_udp_mux_capability_explicitly() {
+        let (config, _updater) =
+            common::connect::connector_config_cell(common::connect::ConnectorConfig::default());
+        let mut capabilities = Vec::new();
+        for spec in STREAM_PROTOS {
+            let mut drivers = tokio::task::JoinSet::new();
+            let reset = ConnectorResetSignal(common::notify::Notify::new());
+            let connector = (spec.build)(config.clone(), reset, &mut drivers);
+            capabilities.push((
+                spec.name,
+                matches!(connector, StreamProtocolConnector::StreamAndUdpMux { .. }),
+            ));
+        }
+        assert_eq!(
+            capabilities,
+            [
+                ("tcp", false),
+                ("tcpmux", true),
+                ("kcp", false),
+                ("mptcp", false),
+                ("rtp", false),
+                ("rtpmux", true),
+            ]
+        );
     }
 }

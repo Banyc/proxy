@@ -63,12 +63,6 @@ pub trait ReverseTunnelInitiatorTransport: Debug + Send + Sync + 'static {
     fn responder_addr(&self) -> &RouteAddr;
     fn header_key(&self) -> &ConfigBuilder;
     fn payload_key(&self) -> Option<&ConfigBuilder>;
-    fn interactive_port(&self) -> Option<u16> {
-        None
-    }
-    fn bulk_port(&self) -> Option<u16> {
-        None
-    }
     async fn connect(
         &self,
         ctx: ReverseTunnelInitiatorContext,
@@ -93,12 +87,7 @@ pub trait ReverseTunnelResponderTransport: Debug + Send + Sync + 'static {
     fn loader_kind(&self) -> &'static str;
     fn listen_addr(&self) -> &RouteAddr;
     fn header_key(&self) -> &ConfigBuilder;
-    fn interactive_port(&self) -> Option<u16> {
-        None
-    }
-    fn bulk_port(&self) -> Option<u16> {
-        None
-    }
+    fn responder_identity(&self) -> Arc<str>;
     async fn build_server(
         &self,
         runtime: Runtime,

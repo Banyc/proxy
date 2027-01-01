@@ -225,10 +225,7 @@ pub fn build_connector(
     config: common::connect::ConnectorBindReader,
     reset: common::connect::ConnectorResetSignal,
     drivers: &mut tokio::task::JoinSet<common::error::AnyResult>,
-) -> (
-    Arc<dyn common::proxy_runtime::connect::stream::StreamConnect>,
-    Option<Arc<dyn common::proxy_runtime::connect::udp::UdpMuxDialer>>,
-) {
+) -> crate::stream_proto::protos::StreamProtocolConnector {
     let (connector, driver) = RtpMuxConnector::new(config, reset, super::process_cc_hub());
     crate::stream_proto::streams::mux::spawn_mux_connector(connector, driver, drivers)
 }

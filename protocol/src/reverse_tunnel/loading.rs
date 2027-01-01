@@ -276,12 +276,7 @@ pub async fn prepare(
     let mut responders: HashMap<&'static str, Vec<ReverseTunnelResponderBuilder>> = HashMap::new();
     for config in config.responder {
         let protocol = config.protocol;
-        let listen_addr = protocol.listen_addr().clone();
-        let bulk_port = protocol.bulk_port();
-        let key: Arc<str> = match bulk_port {
-            Some(bulk) => Arc::from(format!("{listen_addr}/{bulk}")),
-            None => Arc::from(listen_addr.to_string()),
-        };
+        let key = protocol.responder_identity();
         if !responder_keys.insert(key.clone()) {
             return Err(BuildError::DuplicateKey(key).into());
         }

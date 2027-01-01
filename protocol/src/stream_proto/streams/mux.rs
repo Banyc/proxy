@@ -462,10 +462,7 @@ pub fn spawn_mux_connector<C>(
     connector: C,
     driver: MuxConnectorDriver,
     drivers: &mut tokio::task::JoinSet<common::error::AnyResult>,
-) -> (
-    std::sync::Arc<dyn common::proxy_runtime::connect::stream::StreamConnect>,
-    Option<std::sync::Arc<dyn common::proxy_runtime::connect::udp::UdpMuxDialer>>,
-)
+) -> crate::stream_proto::protos::StreamProtocolConnector
 where
     C: common::proxy_runtime::connect::stream::StreamConnect
         + common::proxy_runtime::connect::udp::UdpMuxDialer
@@ -479,10 +476,10 @@ where
         let error = driver.await;
         Err(Box::new(error) as common::error::AnyError)
     });
-    (
-        Arc::clone(&connector) as Arc<dyn StreamConnect>,
-        Some(connector as Arc<dyn UdpMuxDialer>),
-    )
+    crate::stream_proto::protos::StreamProtocolConnector::StreamAndUdpMux {
+        stream: Arc::clone(&connector) as Arc<dyn StreamConnect>,
+        dialer: connector as Arc<dyn UdpMuxDialer>,
+    }
 }
 #[cfg(test)]
 mod tests {

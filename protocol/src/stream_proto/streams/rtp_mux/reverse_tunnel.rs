@@ -169,12 +169,6 @@ impl ReverseTunnelInitiatorTransport for RtpMuxReverseTunnelInitiatorTransport {
     fn payload_key(&self) -> Option<&ConfigBuilder> {
         self.payload_key.as_ref()
     }
-    fn interactive_port(&self) -> Option<u16> {
-        Some(self.ports.interactive_port())
-    }
-    fn bulk_port(&self) -> Option<u16> {
-        Some(self.ports.bulk_port())
-    }
     async fn connect(
         &self,
         ctx: ReverseTunnelInitiatorContext,
@@ -293,11 +287,8 @@ impl ReverseTunnelResponderTransport for RtpMuxReverseTunnelResponderTransport {
     fn header_key(&self) -> &ConfigBuilder {
         &self.header_key
     }
-    fn interactive_port(&self) -> Option<u16> {
-        Some(self.ports.interactive_port())
-    }
-    fn bulk_port(&self) -> Option<u16> {
-        Some(self.ports.bulk_port())
+    fn responder_identity(&self) -> Arc<str> {
+        Arc::from(self.listen_addr.to_string())
     }
     async fn build_server(
         &self,
@@ -481,5 +472,25 @@ mod tests {
         assert!(initiator.cc_link.is_some());
         let responder = responder_server_config(None, false, None);
         assert!(responder.cc_link.is_some());
+    }
+
+    #[test]
+    fn reverse_tunnel_rtp_mux_responder_identity_has_each_port_once() {
+        let header_key = ConfigBuilder("aGVsbG8".to_owned());
+        let ports = RtpMuxPorts::new(7000, 123).unwrap();
+        let addr = parse_rtpmux_host("127.0.0.1", ports, false).unwrap();
+        let transport = RtpMuxReverseTunnelResponderTransport::new(addr, header_key, false, ports);
+        let identity = transport.responder_identity();
+        assert_eq!(identity.as_ref(), "rtpmux://127.0.0.1:7000/123");
+        assert!(!identity.contains("/123/123"));
+        let other_ports = RtpMuxPorts::new(7000, 124).unwrap();
+        let other_addr = parse_rtpmux_host("127.0.0.1", other_ports, false).unwrap();
+        let other = RtpMuxReverseTunnelResponderTransport::new(
+            other_addr,
+            ConfigBuilder("aGVsbG8".to_owned()),
+            false,
+            other_ports,
+        );
+        assert_ne!(identity, other.responder_identity());
     }
 }

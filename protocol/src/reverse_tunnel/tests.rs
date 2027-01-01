@@ -179,10 +179,14 @@ fn reverse_tunnel_ports_are_explicit_and_host_only() {
         }"#,
     )
     .unwrap();
-    assert_eq!(config.initiator[0].protocol.interactive_port(), Some(7000));
-    assert_eq!(config.initiator[0].protocol.bulk_port(), Some(123));
-    assert_eq!(config.responder[0].protocol.interactive_port(), Some(7000));
-    assert_eq!(config.responder[0].protocol.bulk_port(), Some(123));
+    assert_eq!(
+        config.initiator[0].protocol.responder_addr().display(),
+        "rtpmux://127.0.0.1:7000/123"
+    );
+    assert_eq!(
+        config.responder[0].protocol.responder_identity().as_ref(),
+        "rtpmux://127.0.0.1:7000/123"
+    );
     for bad in [
         r#"{ "initiator": [{ "name": "private-a", "rtp_mux": { "responder_addr": "rtpmux://127.0.0.1:7000", "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }] }"#,
         r#"{ "initiator": [{ "name": "private-a", "rtp_mux": { "responder_addr": "127.0.0.1:7000", "header_key": "aGVsbG8", "ports": { "interactive": 7000, "bulk": 123 } } }] }"#,

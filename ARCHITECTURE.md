@@ -17,11 +17,12 @@ Each protocol module owns its own facts and behavior:
 | Reverse-tunnel physical transport | transport adapter in the owning transport module | `reverse_tunnel::transport` traits for endpoint config, initiator session, responder server |
 | Mux UDP flow handling | `udp_proto` adapter | `mux::MuxUdpFlowHandler` trait; shared mux has no concrete `rtp_mux` dependency and requires a non-optional UDP flow handler |
 | Plain TCP ingress / TCP destination route | `protocol::transport::tcp` | shared raw-TCP listener, stream wrapper, `TCP_PROTOCOL` constant, route constructor |
-| Stream protocol registry | `protocol::stream_proto::protos` | registration table over module-owned protocol descriptors |
+| Stream protocol registry | `protocol::stream_proto::protos` | registration table over module-owned protocol descriptors; each row returns explicit `StreamProtocolConnector::{StreamOnly, StreamAndUdpMux}`, never `Option<UdpMuxDialer>` |
 | Server config composition | each protocol config type | `ProxyServerConfigKind`/`AccessServerConfigKind` registration rows; configs own listen schema, validation, builder and preparation; central files only compose loaders |
 | Generic UDP datagram transport | `common::udp_runtime`, `common::proxy_runtime::*udp*` | accepted shared datagram contract (lossy, truncatable, limited-size packets, analogous to raw IP); not protocol-specific proxy behavior |
 | Generic hop errors | `protocol::route` | generic error enum only; protocol option errors live in the owning module (`RtpMuxHopBuildError`) |
 | Process CC signal hub | `rtp_mux` module | process-scoped `process_cc_hub()` shared by rtp_mux proxy servers, connectors, and reverse-tunnel paths; generic server/protocol composition carries no `Option<rtp::cc::CcSignalHub>` |
+| Reverse-tunnel responder identity | each reverse-tunnel transport | `responder_identity()` on `ReverseTunnelResponderTransport`; generic loading keys by it and exposes no interactive/bulk port hooks |
 
 ## Lifetime and ownership scopes
 

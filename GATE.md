@@ -1140,6 +1140,32 @@ Pre-existing must-run battery reds (`cc_link_ab`,
 `ibfq_nic_ab_against_the_untouched_dual_lane`, `M4-tcp_interactive_tail`,
 SER headless browser) remain disclosed and are not claimed as passes.
 
+## Reverse-tunnel identity and explicit stream connector capability
+
+The generic reverse-tunnel transport traits expose no rtp_mux port hooks:
+`ReverseTunnelResponderTransport::responder_identity` is supplied by each
+transport module and generic `reverse_tunnel::loading` uses that identity
+directly instead of appending a bulk-port suffix. rtp_mux identity is its
+own route display (`rtpmux://host:interactive/bulk`) with each port present
+exactly once, and different port pairs remain distinct. The generic stream
+connector registry uses the explicit `StreamProtocolConnector` enum
+(`StreamOnly` / `StreamAndUdpMux`) instead of an `Option<UdpMuxDialer>`
+capability; `connect.rs` matches the enum and has no `if let Some(dialer)`
+selector.
+
+Default-tier tests pinning this include
+`protocol::stream_proto::streams::rtp_mux::reverse_tunnel::tests::reverse_tunnel_rtp_mux_responder_identity_has_each_port_once`,
+`protocol::reverse_tunnel::tests::reverse_tunnel_ports_are_explicit_and_host_only`,
+and
+`protocol::stream_proto::protos::tests::stream_protocol_rows_declare_their_udp_mux_capability_explicitly`.
+No tri-mandate bound is touched.
+
+Verification (v0.0.111): fmt passed; clippy exited 0; common 250 passed/1
+ignored; protocol 96 lib + integration suites passed; server 31 lib +
+integration suites passed; tests 43 passed/1 ignored; check-ignored and
+check-clock-seam passed. Logs are under `perf/isp-udp-cap/battery/proxy-*-v0.0.111*.log`.
+Pre-existing must-run battery reds remain disclosed and are not claimed as passes.
+
 ## Explicit rtp_mux ports and protocol-local hop behavior
 
 `rtp_mux` no longer allocates an adjacent interactive/bulk pair by default and

@@ -308,11 +308,10 @@ pub fn build_connector(
     config: ConnectorBindReader,
     _reset: common::connect::ConnectorResetSignal,
     _drivers: &mut tokio::task::JoinSet<common::error::AnyResult>,
-) -> (
-    Arc<dyn StreamConnect>,
-    Option<Arc<dyn common::proxy_runtime::connect::udp::UdpMuxDialer>>,
-) {
-    (Arc::new(TcpConnector::new(config)), None)
+) -> crate::stream_proto::protos::StreamProtocolConnector {
+    crate::stream_proto::protos::StreamProtocolConnector::StreamOnly(Arc::new(TcpConnector::new(
+        config,
+    )))
 }
 
 pub const STREAM_SPEC: crate::stream_proto::protos::StreamProtocolSpec =
