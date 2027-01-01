@@ -161,3 +161,17 @@ pub fn build_mux_udp_handler(
     );
     Ok(Box::new(handler))
 }
+
+/// Assemble a mux proxy handler from its stream half and the UDP half this
+/// module owns. Mux protocol modules call this instead of constructing the
+/// UDP handler themselves.
+pub fn assemble_mux_proxy_handler(
+    stream: common::proxy_runtime::conn_handler::stream::StreamProxyConnHandler,
+    header_key: tokio_chacha20::config::ConfigBuilder,
+    payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
+    udp_context: common::proxy_runtime::context::UdpRuntime,
+    allow_loopback: bool,
+) -> Result<crate::stream_proto::streams::mux::MuxProxyHandler, MuxUdpBuildError> {
+    let udp = build_mux_udp_handler(header_key, payload_key, udp_context, allow_loopback)?;
+    Ok(crate::stream_proto::streams::mux::MuxProxyHandler { stream, udp })
+}

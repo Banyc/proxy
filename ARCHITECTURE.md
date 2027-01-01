@@ -23,6 +23,9 @@ Each protocol module owns its own facts and behavior:
 | Generic hop errors | `protocol::route` | generic error enum only; protocol option errors live in the owning module (`RtpMuxHopBuildError`) |
 | Process CC signal hub | `rtp_mux` module | process-scoped `process_cc_hub()` shared by rtp_mux proxy servers, connectors, and reverse-tunnel paths; generic server/protocol composition carries no `Option<rtp::cc::CcSignalHub>` |
 | Reverse-tunnel responder identity | each reverse-tunnel transport | `responder_identity()` on `ReverseTunnelResponderTransport`; generic loading keys by it and exposes no interactive/bulk port hooks |
+| Mux UDP flow handler assembly | `udp_proto` | `udp_proto::assemble_mux_proxy_handler` builds the `MuxProxyHandler`; tcp_mux/rtp_mux do not construct the UDP handler or embed its error type |
+| Datagram access section | `udp_proto::access_server::UdpDatagramModule` | `AccessDatagramModule` / `AccessDatagramContext` contract; generic `access_server` composes the section by row and owns no UDP tracer, selector, or registries |
+| Registration tables | protocol modules + central composition files | `PROTOCOL_SPECS`, `STREAM_PROTOS`, `TRANSPORT_SPECS`, server-kind rows: intentional one-point composition, not behavior switches |
 
 ## Lifetime and ownership scopes
 

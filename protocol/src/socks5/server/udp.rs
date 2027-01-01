@@ -7,7 +7,7 @@ use common::{
     loading,
     proxy_runtime::{
         client::{self, udp::UdpProxyClient},
-        conn::udp::{FlowKey, UpstreamAddr},
+        conn::udp::FlowKey,
         context::UdpRuntime,
         relay::udp::{CopyBidirectional, DownstreamParts, UpstreamParts},
     },
@@ -197,9 +197,9 @@ impl UdpServerHandleConn for Socks5ServerUdpAccessConnHandler {
 
         Some(UdpPacketRoute::Routed {
             flow_id: None,
-            upstream: Some(UpstreamAddr(crate::udp_proto::route_addr(
+            upstream: Some(crate::udp_proto::access_server::access_upstream(
                 request_header.destination,
-            ))),
+            )),
         })
     }
 
@@ -229,10 +229,11 @@ impl crate::access_server::AccessServerConfigKind for Socks5ServerUdpAccessServe
         context: &crate::access_server::AccessPrepareContext<'_>,
         probes: &mut ProbeFutures,
     ) -> Result<Self::Builder, common::error::AnyError> {
+        let registries = context.datagram.registries();
         Ok(Socks5ServerUdpAccessServerConfig::into_builder(
             self,
-            context.udp_conn_selector,
-            &context.udp_registries,
+            context.datagram.conn_selector(),
+            &registries,
             context.runtime.udp.clone(),
             probes,
         )?)

@@ -1166,6 +1166,36 @@ integration suites passed; tests 43 passed/1 ignored; check-ignored and
 check-clock-seam passed. Logs are under `perf/isp-udp-cap/battery/proxy-*-v0.0.111*.log`.
 Pre-existing must-run battery reds remain disclosed and are not claimed as passes.
 
+## Cross-protocol UDP seams and datagram access ownership
+
+The UDP protocol module owns the shared seams mux protocols and SOCKS5 consume:
+`udp_proto::assemble_mux_proxy_handler` assembles the `MuxProxyHandler` for
+`tcp_mux`/`rtp_mux` (their build errors carry a string, not `MuxUdpBuildError`),
+and `udp_proto::access_server::access_upstream` builds the routed upstream for
+SOCKS5 UDP and UDP access. The `[access_server.udp]` section config, tracer,
+selector resolution, and UDP registries are prepared by
+`udp_proto::access_server::UdpDatagramModule`; generic `access_server` only
+composes it through the `AccessDatagramModule`/
+`AccessDatagramContext` contract and carries no `AccessServerUdp` field,
+`udp_conn_selector`, `udp_registries`, or `UdpTracer` construction.
+Registration tables (`PROTOCOL_SPECS`, `STREAM_PROTOS`, `TRANSPORT_SPECS`,
+server-kind rows) remain intentional single-point composition, not behavior
+switches.
+
+Default-tier tests pinning this include
+`protocol::access_server::tests::udp_access_section_keeps_its_config_key_and_rejects_route_table`,
+`protocol::udp_proto::access_server::tests::udp_access_schema_rejects_route_table_and_accepts_conn_selector`,
+and
+`protocol::udp_proto::access_server::tests::a_routed_access_packet_carries_the_configured_destination_as_its_upstream`.
+No tri-mandate bound is touched.
+
+Verification (v0.0.112): fmt passed; clippy exited 0; common 250 passed/1
+ignored; protocol 97 lib + integration suites passed; server 31 lib +
+integration suites passed; tests 43 passed/1 ignored; check-ignored and
+check-clock-seam passed; ax gate 0 findings. Logs are under
+`perf/isp-udp-cap/battery/proxy-*-v0.0.112*.log`. Pre-existing must-run
+battery reds remain disclosed and are not claimed as passes.
+
 ## Explicit rtp_mux ports and protocol-local hop behavior
 
 `rtp_mux` no longer allocates an adjacent interactive/bulk pair by default and

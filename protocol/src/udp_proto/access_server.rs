@@ -1,19 +1,21 @@
 use std::{collections::HashMap, io, sync::Arc};
 
-use crate::route::{Registries, RouteSelector, RouteSelectorBuilder};
+use crate::route::{HopConfig, Registries, RouteSelector, RouteSelectorBuilder};
 use async_speed_limit::Limiter;
 use common::{
     addr::{InternetAddr, InternetAddrStr},
     config::{Merge, SharableConfig, merge_map},
     error::AnyError,
     loading,
+    matcher::Matcher,
     proxy_runtime::{
         client::{self, udp::UdpProxyClient},
         conn::udp::{FlowKey, UpstreamAddr},
-        context::UdpRuntime,
+        connect::stream::StreamConnectorTable,
+        context::{Runtime, UdpRuntime},
         relay::udp::{CopyBiError, CopyBidirectional, DownstreamParts, UpstreamParts},
     },
-    route::{ProbeFutures, RouteSelectorBuildError},
+    route::{ProbeFutures, ProbeRtt, RouteSelectorBuildError},
     udp_runtime::{
         Packet,
         server::{UdpPacketRoute, UdpServer, UdpServerHandleConn},
@@ -22,17 +24,18 @@ use common::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::net::{ToSocketAddrs, UdpSocket};
+use tokio_util::sync::CancellationToken;
 use tracing::warn;
 use udp_listener::Conn;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-pub struct AccessServerUdp {
+pub struct UdpAccessSection {
     #[serde(default)]
     #[serde(alias = "proxy_group")]
     pub conn_selector: HashMap<Arc<str>, RouteSelectorBuilder>,
 }
-impl Merge for AccessServerUdp {
+impl Merge for UdpAccessSection {
     type Error = AnyError;
 
     fn merge(self, other: Self) -> Result<Self, Self::Error>
@@ -42,6 +45,73 @@ impl Merge for AccessServerUdp {
         let conn_selector = merge_map(self.conn_selector, other.conn_selector)?;
         Ok(Self { conn_selector })
     }
+}
+
+struct UdpAccessPrepared<'a> {
+    conn_selector: HashMap<Arc<str>, RouteSelector>,
+    conn: &'a HashMap<Arc<str>, HopConfig>,
+    matcher: Arc<HashMap<Arc<str>, Matcher>>,
+    tracer: Arc<dyn ProbeRtt<HopConfig> + Send + Sync>,
+    connector_table: &'a Arc<StreamConnectorTable>,
+    cancellation: CancellationToken,
+}
+impl crate::access_server::AccessDatagramContext for UdpAccessPrepared<'_> {
+    fn conn_selector(&self) -> &HashMap<Arc<str>, RouteSelector> {
+        &self.conn_selector
+    }
+    fn registries(&self) -> Registries<'_> {
+        Registries {
+            conn: self.conn,
+            matcher: &self.matcher,
+            conn_selector: &self.conn_selector,
+            tracer: &self.tracer,
+            connector_table: self.connector_table,
+            cancellation: self.cancellation.clone(),
+        }
+    }
+}
+
+pub struct UdpDatagramModule;
+impl crate::access_server::AccessDatagramModule for UdpDatagramModule {
+    type Config = UdpAccessSection;
+
+    fn prepare<'a>(
+        config: Self::Config,
+        conn: &'a HashMap<Arc<str>, HopConfig>,
+        matcher: Arc<HashMap<Arc<str>, Matcher>>,
+        connector_table: &'a Arc<StreamConnectorTable>,
+        cancellation: CancellationToken,
+        runtime: &Runtime,
+        probes: &mut ProbeFutures,
+    ) -> Result<Box<dyn crate::access_server::AccessDatagramContext + 'a>, AnyError> {
+        let tracer: Arc<dyn ProbeRtt<HopConfig> + Send + Sync> =
+            Arc::new(crate::udp_proto::UdpTracer::new(runtime.udp.clone()));
+        let empty = HashMap::new();
+        let registries = Registries {
+            conn,
+            matcher: &matcher,
+            conn_selector: &empty,
+            tracer: &tracer,
+            connector_table,
+            cancellation: cancellation.clone(),
+        };
+        let conn_selector =
+            crate::access_server::resolve_conn_selector(&registries, config.conn_selector, probes)?;
+        Ok(Box::new(UdpAccessPrepared {
+            conn_selector,
+            conn,
+            matcher,
+            tracer,
+            connector_table,
+            cancellation,
+        }))
+    }
+}
+
+/// The shared routed upstream for datagram access servers whose packet
+/// carries a destination address.
+pub fn access_upstream(destination: InternetAddr) -> UpstreamAddr {
+    UpstreamAddr(crate::udp_proto::route_addr(destination))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -203,9 +273,7 @@ impl UdpServerHandleConn for UdpAccessConnHandler {
     fn parse_packet_route(&self, _buf: &mut io::Cursor<&[u8]>) -> Option<UdpPacketRoute> {
         Some(UdpPacketRoute::Routed {
             flow_id: None,
-            upstream: Some(UpstreamAddr(crate::udp_proto::route_addr(
-                self.destination.clone(),
-            ))),
+            upstream: Some(access_upstream(self.destination.clone())),
         })
     }
 
@@ -234,10 +302,11 @@ impl crate::access_server::AccessServerConfigKind for UdpAccessServerConfig {
         context: &crate::access_server::AccessPrepareContext<'_>,
         probes: &mut ProbeFutures,
     ) -> Result<Self::Builder, common::error::AnyError> {
+        let registries = context.datagram.registries();
         Ok(UdpAccessServerConfig::into_builder(
             self,
-            context.udp_conn_selector,
-            &context.udp_registries,
+            context.datagram.conn_selector(),
+            &registries,
             context.runtime.udp.clone(),
             probes,
         )?)
@@ -276,16 +345,16 @@ mod tests {
 
     #[test]
     fn udp_access_schema_rejects_route_table_and_accepts_conn_selector() {
-        let empty: AccessServerUdp = serde_json::from_str("{}").unwrap();
+        let empty: UdpAccessSection = serde_json::from_str("{}").unwrap();
         assert!(empty.conn_selector.is_empty());
         assert!(
-            serde_json::from_str::<AccessServerUdp>(
+            serde_json::from_str::<UdpAccessSection>(
                 r#"{"route_table": {"default": [{"matcher": {}, "action": "block"}]}}"#
             )
             .is_err(),
             "udp access route_table is dead schema and must be rejected"
         );
-        let selector: AccessServerUdp =
+        let selector: UdpAccessSection =
             serde_json::from_str(r#"{"conn_selector": {"default": {"chains": []}}}"#).unwrap();
         assert!(selector.conn_selector.contains_key("default"));
     }
@@ -306,7 +375,7 @@ mod tests {
             route,
             Some(UdpPacketRoute::Routed {
                 flow_id: None,
-                upstream: Some(UpstreamAddr(crate::udp_proto::route_addr(destination))),
+                upstream: Some(access_upstream(destination)),
             })
         );
     }

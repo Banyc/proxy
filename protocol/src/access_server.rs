@@ -4,13 +4,14 @@ use crate::loading_commit::commit_failures;
 use crate::route::{
     HopConfig, Registries, RouteSelector, RouteSelectorBuilder, RouteTable, RouteTableBuilder,
 };
-use crate::udp_proto::access_server::AccessServerUdp;
 use common::{
     config::{Merge, merge_map},
     error::{AnyError, AnyResult},
     loading,
     matcher::Matcher,
-    proxy_runtime::{client::stream::StreamTracer, context::Runtime},
+    proxy_runtime::{
+        client::stream::StreamTracer, connect::stream::StreamConnectorTable, context::Runtime,
+    },
     route::{ProbeFutures, ProbeRtt},
 };
 use serde::{Deserialize, Serialize};
@@ -42,14 +43,36 @@ impl Merge for AccessServerStream {
     }
 }
 
+/// The resolved route inputs for one datagram access-selector section,
+/// prepared by the protocol module that owns that section.
+pub trait AccessDatagramContext: Send + Sync {
+    fn conn_selector(&self) -> &HashMap<Arc<str>, RouteSelector>;
+    fn registries(&self) -> Registries<'_>;
+}
+
+/// One datagram access-section module: owns the section's config schema,
+/// tracer, selector preparation, and resolved registries.
+pub trait AccessDatagramModule {
+    type Config: Merge<Error = AnyError> + Default + Send + Sync + 'static;
+
+    fn prepare<'a>(
+        config: Self::Config,
+        conn: &'a HashMap<Arc<str>, HopConfig>,
+        matcher: Arc<HashMap<Arc<str>, Matcher>>,
+        connector_table: &'a Arc<StreamConnectorTable>,
+        cancellation: CancellationToken,
+        runtime: &Runtime,
+        probes: &mut ProbeFutures,
+    ) -> Result<Box<dyn AccessDatagramContext + 'a>, AnyError>;
+}
+
 /// The resolved route inputs for preparing one access-server protocol kind.
 /// The protocol config type owns its conversion into its builder.
 pub struct AccessPrepareContext<'a> {
     pub stream_conn_selector: &'a HashMap<Arc<str>, RouteSelector>,
     pub stream_route_tables: &'a HashMap<Arc<str>, RouteTable>,
-    pub udp_conn_selector: &'a HashMap<Arc<str>, RouteSelector>,
     pub stream_registries: Registries<'a>,
-    pub udp_registries: Registries<'a>,
+    pub datagram: &'a dyn AccessDatagramContext,
     pub runtime: &'a Runtime,
 }
 
@@ -87,7 +110,11 @@ where
 }
 
 macro_rules! access_server_kinds {
-    ($($field:ident : $config:ty),* $(,)?) => {
+    (
+        $($field:ident : $config:ty),* $(,)? ;
+        datagram_module: $datagram_module:path,
+        datagram_config: $datagram_config:ty $(,)?
+    ) => {
         #[derive(Debug, Clone, Serialize, Deserialize, Default)]
         #[serde(deny_unknown_fields)]
         pub struct AccessServerConfig {
@@ -97,8 +124,8 @@ macro_rules! access_server_kinds {
             )*
             #[serde(default)]
             stream: AccessServerStream,
-            #[serde(default)]
-            udp: AccessServerUdp,
+            #[serde(default, rename = "udp")]
+            datagram: $datagram_config,
             #[serde(default)]
             pub matcher: HashMap<Arc<str>, Matcher>,
         }
@@ -113,12 +140,12 @@ macro_rules! access_server_kinds {
             fn merge(mut self, other: Self) -> Result<Self, Self::Error> {
                 $(self.$field.extend(other.$field);)*
                 let stream = self.stream.merge(other.stream)?;
-                let udp = self.udp.merge(other.udp)?;
+                let datagram = self.datagram.merge(other.datagram)?;
                 let matcher = merge_map(self.matcher, other.matcher)?;
                 Ok(Self {
                     $($field: self.$field,)*
                     stream,
-                    udp,
+                    datagram,
                     matcher,
                 })
             }
@@ -190,7 +217,7 @@ macro_rules! access_server_kinds {
                 cancellation: cancellation.clone(),
             };
             let mut probe_futures = ProbeFutures::new();
-            let stream_conn_selector = stream_conn_selector(
+            let stream_conn_selector = resolve_conn_selector(
                 &stream_registries,
                 config.stream.conn_selector,
                 &mut probe_futures,
@@ -201,31 +228,23 @@ macro_rules! access_server_kinds {
                 config.stream.route_table,
                 &mut probe_futures,
             )?;
-            let udp_tracer: Arc<dyn ProbeRtt<HopConfig> + Send + Sync> =
-                Arc::new(crate::udp_proto::UdpTracer::new(context.udp.clone()));
-            let mut udp_registries = Registries {
-                conn: udp_conn,
-                matcher: &matcher,
-                conn_selector: &HashMap::new(),
-                tracer: &udp_tracer,
-                connector_table: &context.stream.connector_table,
+            let datagram = <$datagram_module as AccessDatagramModule>::prepare(
+                config.datagram,
+                udp_conn,
+                Arc::clone(&matcher),
+                &context.stream.connector_table,
                 cancellation,
-            };
-            let udp_conn_selector = udp_conn_selector(
-                &udp_registries,
-                config.udp.conn_selector,
+                &context,
                 &mut probe_futures,
             )?;
-            udp_registries.conn_selector = &udp_conn_selector;
             let prepare_context = AccessPrepareContext {
                 stream_conn_selector: &stream_conn_selector,
                 stream_route_tables: &stream_route_tables,
-                udp_conn_selector: &udp_conn_selector,
                 stream_registries,
-                udp_registries,
+                datagram: datagram.as_ref(),
                 runtime: &context,
             };
-            let AccessServerConfig { $($field,)* stream: _, udp: _, matcher: _ } = config;
+            let AccessServerConfig { $($field,)* stream: _, datagram: _, matcher: _ } = config;
             Ok(PreparedAccessServer {
                 $(
                     $field: prepare_kind::<$config>(
@@ -246,7 +265,9 @@ access_server_kinds! {
     udp_server: crate::udp_proto::access_server::UdpAccessServerConfig,
     http_server: crate::stream_proto::streams::http_tunnel::HttpAccessServerConfig,
     socks5_tcp_server: crate::socks5::server::tcp::Socks5ServerTcpAccessServerConfig,
-    socks5_udp_server: crate::socks5::server::udp::Socks5ServerUdpAccessServerConfig,
+    socks5_udp_server: crate::socks5::server::udp::Socks5ServerUdpAccessServerConfig;
+    datagram_module: crate::udp_proto::access_server::UdpDatagramModule,
+    datagram_config: crate::udp_proto::access_server::UdpAccessSection,
 }
 
 fn forbid_reserved_selector_name(name: Arc<str>) -> Result<(), AnyError> {
@@ -258,21 +279,7 @@ fn forbid_reserved_selector_name(name: Arc<str>) -> Result<(), AnyError> {
     }
     Ok(())
 }
-fn stream_conn_selector(
-    registries: &Registries<'_>,
-    config: HashMap<Arc<str>, RouteSelectorBuilder>,
-    probes: &mut ProbeFutures,
-) -> Result<HashMap<Arc<str>, RouteSelector>, AnyError> {
-    config
-        .into_iter()
-        .map(|(k, v)| -> Result<(Arc<str>, RouteSelector), AnyError> {
-            forbid_reserved_selector_name(k.clone())?;
-            let selector = v.resolve(registries, probes)?;
-            Ok((k, selector))
-        })
-        .collect()
-}
-fn udp_conn_selector(
+pub(crate) fn resolve_conn_selector(
     registries: &Registries<'_>,
     config: HashMap<Arc<str>, RouteSelectorBuilder>,
     probes: &mut ProbeFutures,
@@ -311,5 +318,21 @@ mod tests {
             assert!(err.to_string().contains(reserved), "{err}");
         }
         forbid_reserved_selector_name(Arc::from("my-chain")).unwrap();
+    }
+
+    #[test]
+    fn udp_access_section_keeps_its_config_key_and_rejects_route_table() {
+        let config: AccessServerConfig =
+            serde_json::from_str(r#"{"udp": {"conn_selector": {"default": {"chains": []}}}}"#)
+                .unwrap();
+        let value = serde_json::to_value(&config).unwrap();
+        assert!(
+            value.get("udp").is_some(),
+            "udp section key must stay `udp`"
+        );
+        assert!(
+            serde_json::from_str::<AccessServerConfig>(r#"{"udp": {"route_table": {}}}"#).is_err(),
+            "dead udp route_table schema must still be rejected"
+        );
     }
 }
