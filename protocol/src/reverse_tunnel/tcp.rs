@@ -15,7 +15,7 @@ use super::{
     BuildError, REVERSE_TUNNEL_TCP_BLOCK, REVERSE_TUNNEL_TCP_PROTOCOL,
     ReverseTunnelResponderHandler, responder_handler,
     transport::{
-        ReverseTunnelInitiatorContext, ReverseTunnelInitiatorSession,
+        ResponderLoaderKind, ReverseTunnelInitiatorContext, ReverseTunnelInitiatorSession,
         ReverseTunnelInitiatorTransport, ReverseTunnelResponderServerImpl,
         ReverseTunnelResponderTransport, ReverseTunnelSessionDriver, ReverseTunnelStreamAccepter,
         ReverseTunnelStreamOpener, ReverseTunnelTransportSpec,
@@ -25,7 +25,8 @@ use super::{
 use crate::mux_contract::{SocketAddrPair, client_mux_config, server_mux_config};
 use crate::transport::tcp::{AddressedTcpStream, TCP_BLOCK_NAME, TCP_PROTOCOL};
 
-pub const TCP_RESPONDER_LOADER_KIND: &str = "tcp_responder";
+pub const TCP_RESPONDER_LOADER_KIND: ResponderLoaderKind =
+    ResponderLoaderKind::new("tcp_responder");
 
 #[derive(Debug)]
 pub struct ReverseTunnelTcpSpec;
@@ -36,7 +37,7 @@ impl ReverseTunnelTransportSpec for ReverseTunnelTcpSpec {
     fn block_name(&self) -> &'static str {
         TCP_BLOCK_NAME
     }
-    fn responder_loader_kind(&self) -> &'static str {
+    fn responder_loader_kind(&self) -> ResponderLoaderKind {
         TCP_RESPONDER_LOADER_KIND
     }
     fn parse_initiator(
@@ -222,7 +223,7 @@ impl ReverseTunnelResponderTransport for TcpReverseTunnelResponderTransport {
     fn physical_protocol(&self) -> &'static str {
         TCP_PROTOCOL
     }
-    fn loader_kind(&self) -> &'static str {
+    fn loader_kind(&self) -> ResponderLoaderKind {
         TCP_RESPONDER_LOADER_KIND
     }
     fn listen_addr(&self) -> &RouteAddr {

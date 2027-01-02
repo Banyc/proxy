@@ -274,15 +274,12 @@ where
             _ = after_accept(loop_state) => {}
             res = set_conn_handler_rx.recv() => {
                 match res {
-                    Ok(Some(new_conn_handler)) => {
+                    Ok(new_conn_handler) => {
                         info!(?addr, "Connection handler set");
                         conn_handler = new_conn_handler;
                         on_handler_replaced(Arc::clone(&conn_handler));
                     }
-                    Ok(None) => {
-                        // sentinel — no replacement; keep current handler
-                    }
-                    Err(()) => break,
+                    Err(_) => break,
                 }
             }
         }
@@ -297,7 +294,6 @@ mod tests {
     /// The accept-error policy treats exactly the listed kinds as fatal (stop
     /// the listener) and every other kind as retryable. The table pins each
     /// fatal kind individually; dropping one from the `matches!` list fails
-    /// its row.
     #[test]
     fn every_fatal_accept_error_kind_is_recognised() {
         let fatal = [
@@ -383,7 +379,6 @@ mod tests {
     /// The retry countdown is measured against the injected clock: `retry_at`
     /// is fixed at `failed()` time and `retry_delay()` reports the exact
     /// remaining time, reaching zero at the deadline. Real time cannot pin
-    /// that boundary; the injected clock can.
     #[test]
     fn retry_delay_counts_down_against_the_injected_clock() {
         let clock = Arc::new(crate::clock::test_support::ManualClock::new());
@@ -509,7 +504,6 @@ mod tests {
     /// Drive `serve_loop` with an accept that fails with a non-fatal error a
     /// few times before a fatal one, recording the virtual instant of each
     /// call. `counts_dispatch_errors` selects the call site that handles the
-    /// error; the recorded instants pin which one the loop actually picks.
     async fn accept_instants(counts_dispatch_errors: bool) -> Vec<tokio::time::Instant> {
         let instants = Arc::new(std::sync::Mutex::new(Vec::new()));
         let addr: SocketAddr = "127.0.0.1:1234".parse().unwrap();

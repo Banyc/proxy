@@ -75,6 +75,7 @@ impl crate::access_server::AccessDatagramContext for UdpAccessPrepared<'_> {
 }
 
 pub struct UdpDatagramModule;
+impl crate::access_server::sealed::Sealed for UdpDatagramModule {}
 impl crate::access_server::AccessDatagramModule for UdpDatagramModule {
     type Config = UdpAccessSection;
 
@@ -113,7 +114,7 @@ impl crate::access_server::AccessDatagramModule for UdpDatagramModule {
 
 /// The shared routed upstream for datagram access servers whose packet
 /// carries a destination address.
-pub fn access_upstream(destination: InternetAddr) -> UpstreamAddr {
+pub(in crate::udp_proto) fn access_upstream(destination: InternetAddr) -> UpstreamAddr {
     UpstreamAddr(crate::udp_proto::route_addr(destination))
 }
 

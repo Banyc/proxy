@@ -197,8 +197,7 @@ async fn a_failed_preparation_is_reported_once_with_its_cause_and_the_loop_survi
     let config_changed = ConfigChangeSignal::new();
     let (retention_actor, retention) = RetentionActor::new();
     let context = ServeContext {
-        stream_session_table: None,
-        udp_session_table: None,
+        monitor: server::monitor::MonitorState::Disabled,
         config_changed: config_changed.clone(),
         system_resume: SystemResumeSignal(Notify::new()),
         retention,

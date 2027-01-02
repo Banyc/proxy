@@ -161,8 +161,7 @@ async fn a_reload_is_applied_and_a_failed_prepare_does_not_kill_the_server() {
     let config_changed = ConfigChangeSignal::new();
     let (retention_actor, retention) = RetentionActor::new();
     let context = ServeContext {
-        stream_session_table: None,
-        udp_session_table: None,
+        monitor: server::monitor::MonitorState::Disabled,
         config_changed: config_changed.clone(),
         system_resume: SystemResumeSignal(Notify::new()),
         retention,
@@ -254,8 +253,7 @@ async fn a_config_naming_one_listen_addr_twice_in_one_kind_is_refused() {
     let reader = ScriptedReader::new(vec![DUPLICATE_LISTEN_ADDR.to_string()], reads_tx);
     let (retention_actor, retention) = RetentionActor::new();
     let context = ServeContext {
-        stream_session_table: None,
-        udp_session_table: None,
+        monitor: server::monitor::MonitorState::Disabled,
         config_changed: ConfigChangeSignal::new(),
         system_resume: SystemResumeSignal(Notify::new()),
         retention,

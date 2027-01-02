@@ -96,11 +96,6 @@ pub struct WeightedRouteChain<H: RouteHop = HopConfig> {
 /// A chain's probe-generation state.
 ///
 /// Only the test build can inject every variant. A non-test build can only
-/// ever observe `Disabled`, `Running`, and `Cancelled`: a probe that dies
-/// panics out of the generation `JoinSet` reap (see [`GaugedRouteChain::new`])
-/// instead of degrading into an observable state, so no non-test code writes a
-/// terminal-failure variant. Those variants exist so the scoring and gate
-/// rules for a dead probe stay pinned by tests.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProbeTaskState {
@@ -117,11 +112,6 @@ impl ProbeTaskState {
     /// Whether the probe is alive or was never started / intentionally stopped.
     ///
     /// `Disabled` — no probe configured; gauges are neutral (`None`).
-    /// `Running` — probe is actively updating gauges.
-    /// `Cancelled` — the generation token was intentionally cancelled.
-    ///
-    /// All other variants are terminal failures: the probe died without
-    /// an explicit cancel, so its gauges are frozen and stale.
     fn is_healthy(self) -> bool {
         matches!(self, Self::Disabled | Self::Running | Self::Cancelled)
     }
@@ -137,20 +127,45 @@ pub struct GaugedRouteChain<H: RouteHop = HopConfig> {
     #[cfg(test)]
     probe_state_tx: watch::Sender<ProbeTaskState>,
 }
+/// Whether a route chain runs a probe task, and which typed tracer carries
+/// that probe. `Disabled` means no probe capability is installed; `Probed`
+/// owns the tracer, so there is no `Option` capability selector.
+pub enum ProbeMode<H: RouteHop = HopConfig> {
+    Disabled,
+    Probed(Arc<dyn ProbeRtt<H> + Send + Sync>),
+}
+impl<H: RouteHop> std::fmt::Debug for ProbeMode<H> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Disabled => f.write_str("Disabled"),
+            Self::Probed(_) => f.write_str("Probed(..)"),
+        }
+    }
+}
+impl<H: RouteHop> Clone for ProbeMode<H> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Disabled => Self::Disabled,
+            Self::Probed(tracer) => Self::Probed(Arc::clone(tracer)),
+        }
+    }
+}
+impl<H: RouteHop> ProbeMode<H> {
+    pub fn probe_kind(&self) -> &'static str {
+        match self {
+            Self::Disabled => "unknown",
+            Self::Probed(tracer) => tracer.probe_kind(),
+        }
+    }
+}
+
 impl<H: RouteHop> GaugedRouteChain<H> {
     /// Return the chain handle.
     ///
     /// The probe future is collected into the caller-owned [`ProbeFutures`]
-    /// collector (`probes`) rather than spawned: it is started only at the
-    /// commit boundary, when the collected futures are spawned into the
-    /// server-owned `JoinSet`, which is drained with `result.unwrap()` so
-    /// panics propagate instead of being downgraded to a watch state. A
-    /// failed or abandoned prepare drops only unspawned futures. The test
-    /// build additionally keeps a `probe_state` watch receiver so a test can
-    /// inject a generation state; no non-test build observes one.
     pub fn new(
         weighted: WeightedRouteChain<H>,
-        tracer: Option<Arc<dyn ProbeRtt<H> + Send + Sync>>,
+        probe: ProbeMode<H>,
         cancellation: CancellationToken,
         probes: &mut ProbeFutures,
     ) -> Self {
@@ -158,7 +173,7 @@ impl<H: RouteHop> GaugedRouteChain<H> {
         let loss = Arc::new(RwLock::new(None));
         #[cfg(test)]
         let (probe_state_tx, probe_state) = watch::channel(ProbeTaskState::Disabled);
-        if let Some(tracer) = tracer {
+        if let ProbeMode::Probed(tracer) = probe {
             #[cfg(test)]
             probe_state_tx.send(ProbeTaskState::Running).ok();
             let probe_cancellation = cancellation.clone();
@@ -177,11 +192,6 @@ impl<H: RouteHop> GaugedRouteChain<H> {
                     probe_cancellation.clone(),
                 )
                 .await;
-                // `probe_task` only returns after its cancellation token
-                // fires, so reaching here means the generation was cancelled.
-                // Any panic inside `probe_task` propagates out of this future
-                // and surfaces at the commit-time `JoinSet` reap (which
-                // unwraps), rather than being downgraded to a watch state.
                 #[cfg(test)]
                 probe_state_tx.send(ProbeTaskState::Cancelled).ok();
             });
@@ -209,7 +219,6 @@ impl<H: RouteHop> GaugedRouteChain<H> {
     /// The RTT knowledge state for chain scoring: `Measured` once the probe
     /// has produced a sample, `Unmeasured` until it has, and `Unreachable`
     /// once the probe has failed `DEAD_CONSECUTIVE_FAILURES` times in a row
-    /// (or, in tests, its probe task has died).
     pub(crate) fn rtt_slot(&self) -> super::chain_selection::RttSlot {
         #[cfg(test)]
         if !self.probe_healthy() {
@@ -237,10 +246,6 @@ impl<H: RouteHop> GaugedRouteChain<H> {
     /// Whether the chain's injected probe state is alive (or was never started
     /// / intentionally stopped). When this returns `false` the RTT/loss gauges
     /// are frozen at whatever the probe last wrote and must not drive routing
-    /// decisions.
-    ///
-    /// Test-build only: a non-test build holds no probe state, and its
-    /// [`rtt_slot`](Self::rtt_slot) maps the gauges directly.
     #[cfg(test)]
     pub(crate) fn probe_healthy(&self) -> bool {
         self.probe_state().is_healthy()
@@ -307,7 +312,9 @@ mod tests {
                 weight: 1,
                 chain: Arc::from(Vec::<crate::route::HopConfig>::new()),
             },
-            Some(Arc::new(CountingTracer(counter.clone())) as Arc<dyn ProbeRtt + Send + Sync>),
+            ProbeMode::Probed(
+                Arc::new(CountingTracer(counter.clone())) as Arc<dyn ProbeRtt + Send + Sync>
+            ),
             CancellationToken::new(),
             &mut probes,
         );
@@ -321,7 +328,6 @@ mod tests {
         let before = counter.load(Ordering::SeqCst);
         assert!(before >= 1, "the probe task should have run");
         // The probe is owned by the generation JoinSet; dropping it aborts
-        // the probe task.
         drop(generation);
         drop(chain);
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -353,7 +359,7 @@ mod tests {
                 weight: 1,
                 chain: Arc::from(Vec::<crate::route::HopConfig>::new()),
             },
-            Some(Arc::new(PanickingTracer) as Arc<dyn ProbeRtt + Send + Sync>),
+            ProbeMode::Probed(Arc::new(PanickingTracer) as Arc<dyn ProbeRtt + Send + Sync>),
             CancellationToken::new(),
             &mut probes,
         );
@@ -376,7 +382,7 @@ mod tests {
                 weight: 1,
                 chain: Arc::from(Vec::<crate::route::HopConfig>::new()),
             },
-            Some(Arc::new(CountingTracer(Arc::new(AtomicUsize::new(0))))
+            ProbeMode::Probed(Arc::new(CountingTracer(Arc::new(AtomicUsize::new(0))))
                 as Arc<dyn ProbeRtt + Send + Sync>),
             cancellation.clone(),
             &mut probes,
@@ -417,7 +423,7 @@ mod tests {
                 weight: 1,
                 chain: Arc::from(Vec::<crate::route::HopConfig>::new()),
             },
-            None,
+            ProbeMode::Disabled,
             CancellationToken::new(),
             &mut probes,
         );

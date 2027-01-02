@@ -156,7 +156,7 @@ impl loading::Build for RtpMuxProxyServerBuilder {
             self.udp_context,
             self.inner.allow_loopback,
         )
-        .map_err(RtpMuxProxyServerBuildError::Udp)
+        .map_err(|error| RtpMuxProxyServerBuildError::Udp(error.to_string()))
     }
 }
 #[derive(Debug, Error)]

@@ -13,6 +13,7 @@ use tracing::info;
 
 use crate::{proxy_runtime::connect::stream::StreamConnectorTable, ttl_cell::TtlCell};
 
+use super::route_chain::ProbeMode;
 use super::{
     DisplayChain, GaugedRouteChain, HopConfig, PROBE_ROUND_INTERVAL, ProbeFutures, ProbeRtt,
     RouteHop, WeightedRouteChain, WeightedRouteChainBuildError, WeightedRouteChainBuilder,
@@ -22,7 +23,6 @@ use super::{
 /// Scores for the "Calculated scores" log line: each chain rendered by
 /// its hop names (or addresses) with its [0,1] score at most two decimals
 /// (no trailing `.0`), instead of the bare chain index and full f64 Debug
-/// precision.
 struct ScoresLog<'a, H: RouteHop = HopConfig>(&'a [(usize, f64)], &'a [GaugedRouteChain<H>]);
 impl<H: RouteHop> fmt::Display for ScoresLog<'_, H> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -73,12 +73,36 @@ impl<H: RouteHop> fmt::Debug for Registries<'_, H> {
     }
 }
 
+/// Config-level probe switch. Serializes/deserializes as the existing bool
+/// `probe_rtt` field while making the value a named type rather than a bare
+/// boolean.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ProbeRttSetting {
+    #[default]
+    Disabled,
+    Enabled,
+}
+impl Serialize for ProbeRttSetting {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bool(matches!(self, Self::Enabled))
+    }
+}
+impl<'de> Deserialize<'de> for ProbeRttSetting {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(if bool::deserialize(deserializer)? {
+            Self::Enabled
+        } else {
+            Self::Disabled
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RouteSelectorBuilder<H: RouteHop = HopConfig> {
     pub chains: Vec<WeightedRouteChainBuilder<H>>,
     #[serde(default, alias = "trace_rtt")]
-    pub probe_rtt: bool,
+    pub probe_rtt: ProbeRttSetting,
     pub active_chains: Option<NonZeroUsize>,
     #[serde(default)]
     pub max_rtt_ratio: Option<f64>,
@@ -95,13 +119,13 @@ impl<H: RouteHop> RouteSelectorBuilder<H> {
             .map(|c| c.resolve(registries))
             .collect::<Result<_, _>>()
             .map_err(RouteSelectorBuildError::ChainConfig)?;
-        let tracer = match self.probe_rtt {
-            true => Some(registries.tracer.clone()),
-            false => None,
+        let probe = match self.probe_rtt {
+            ProbeRttSetting::Disabled => ProbeMode::Disabled,
+            ProbeRttSetting::Enabled => ProbeMode::Probed(registries.tracer.clone()),
         };
         RouteSelector::new(
             chains,
-            tracer,
+            probe,
             self.active_chains,
             self.max_rtt_ratio,
             registries.cancellation.clone(),
@@ -127,13 +151,9 @@ impl<H: RouteHop> RouteSelector<H> {
     /// Build the selector.
     ///
     /// Probe futures are collected into the caller-owned [`ProbeFutures`]
-    /// collector (`probes`) rather than spawned: they are started only at the
-    /// commit boundary, when they are spawned into the server-owned `JoinSet`,
-    /// which is drained with `result.unwrap()` so probe panics propagate. A
-    /// failed or abandoned prepare drops only unspawned futures.
     pub fn new(
         chains: Vec<WeightedRouteChain<H>>,
-        tracer: Option<Arc<dyn ProbeRtt<H> + Send + Sync>>,
+        probe: ProbeMode<H>,
         active_chains: Option<NonZeroUsize>,
         max_rtt_ratio: Option<f64>,
         cancellation: CancellationToken,
@@ -144,7 +164,7 @@ impl<H: RouteHop> RouteSelector<H> {
         }
         let selector = NonEmptyRouteSelector::new(
             chains,
-            tracer,
+            probe,
             active_chains,
             max_rtt_ratio,
             cancellation,
@@ -169,12 +189,9 @@ impl<H: RouteHop> NonEmptyRouteSelector<H> {
     /// Build the selector.
     ///
     /// Each chain's probe supervision future is collected into the
-    /// caller-owned [`ProbeFutures`] collector (`probes`) rather than
-    /// spawned; the futures are spawned into the server-owned `JoinSet` only
-    /// at the commit boundary.
     pub fn new(
         chains: Vec<WeightedRouteChain<H>>,
-        tracer: Option<Arc<dyn ProbeRtt<H> + Send + Sync>>,
+        probe: ProbeMode<H>,
         active_chains: Option<NonZeroUsize>,
         max_rtt_ratio: Option<f64>,
         cancellation: CancellationToken,
@@ -201,9 +218,10 @@ impl<H: RouteHop> NonEmptyRouteSelector<H> {
             None => NonZeroUsize::new(chains.len()).unwrap(),
         };
 
+        let probe_kind = probe.probe_kind();
         let chains = chains
             .into_iter()
-            .map(|c| GaugedRouteChain::new(c, tracer.clone(), cancellation.clone(), probes))
+            .map(|c| GaugedRouteChain::new(c, probe.clone(), cancellation.clone(), probes))
             .collect::<Arc<[_]>>();
         let score_store = Arc::new(RwLock::new(ScoreStore::new(None, PROBE_ROUND_INTERVAL)));
         Ok(Self {
@@ -212,10 +230,7 @@ impl<H: RouteHop> NonEmptyRouteSelector<H> {
             score_store,
             active_chains,
             gate,
-            probe_kind: tracer
-                .as_ref()
-                .map(|tracer| tracer.probe_kind())
-                .unwrap_or("unknown"),
+            probe_kind,
         })
     }
 
@@ -353,7 +368,7 @@ mod tests {
         let mut probes = ProbeFutures::new();
         let selector = NonEmptyRouteSelector::new(
             vec![named_chain(1, "tcp1"), named_chain(2, "mptcp1")],
-            None::<Arc<dyn ProbeRtt + Send + Sync>>,
+            ProbeMode::Disabled,
             None,
             None,
             CancellationToken::new(),
@@ -375,7 +390,7 @@ mod tests {
         let mut probes = ProbeFutures::new();
         RouteSelector::new(
             chains,
-            None::<Arc<dyn ProbeRtt + Send + Sync>>,
+            ProbeMode::Disabled,
             active_chains,
             max_rtt_ratio,
             CancellationToken::new(),
@@ -422,27 +437,18 @@ mod tests {
     /// `active_chains` truncates the ranked list to the *best* chains: the
     /// ranking is by descending score, so a smaller `active_chains` must
     /// narrow the candidate set to the fastest/lowest-loss chains, never to
-    /// the slowest. The shipped configs set `active_chains` (8 and 3) on
-    /// multi-chain selectors, so an inverted comparison silently routes every
-    /// connection over the worst chains in the set. The sibling gate tests only
-    /// exercise a gate that has already dropped the slow chain, so neither the
-    /// sort order nor the truncation is visible to them.
     #[test]
     fn the_ranking_keeps_the_best_chains_not_the_worst() {
         let mut probes = ProbeFutures::new();
         let selector = NonEmptyRouteSelector::new(
             vec![chain(1), chain(2), chain(3)],
-            None::<Arc<dyn ProbeRtt + Send + Sync>>,
+            ProbeMode::Disabled,
             NonZeroUsize::new(1),
             None,
             CancellationToken::new(),
             &mut probes,
         )
         .unwrap();
-        // Equal weights, so the RTT factor alone orders the scores: chain 0 is
-        // the fastest and chain 2 the slowest. `set_gauges_for_test` seeds the
-        // RFC-6298 estimate, so the effective RTT is twice the sample; the
-        // order is what matters and it is preserved.
         selector.chains[0].set_gauges_for_test(Some(Duration::from_millis(10)), Some(0.));
         selector.chains[1].set_gauges_for_test(Some(Duration::from_millis(100)), Some(0.));
         selector.chains[2].set_gauges_for_test(Some(Duration::from_millis(5000)), Some(0.));
@@ -470,7 +476,7 @@ mod tests {
         let mut probes = ProbeFutures::new();
         let selector = NonEmptyRouteSelector::new(
             vec![chain(0), chain(5)],
-            None::<Arc<dyn ProbeRtt + Send + Sync>>,
+            ProbeMode::Disabled,
             None,
             Some(1.5),
             CancellationToken::new(),
@@ -493,7 +499,7 @@ mod tests {
         let mut probes = ProbeFutures::new();
         let selector = NonEmptyRouteSelector::new(
             vec![chain(1), chain(2)],
-            None::<Arc<dyn ProbeRtt + Send + Sync>>,
+            ProbeMode::Disabled,
             None,
             Some(1.5),
             CancellationToken::new(),
@@ -517,7 +523,7 @@ mod tests {
         let mut probes = ProbeFutures::new();
         let selector = NonEmptyRouteSelector::new(
             vec![chain(1), chain(2)],
-            None::<Arc<dyn ProbeRtt + Send + Sync>>,
+            ProbeMode::Disabled,
             None,
             None,
             CancellationToken::new(),
@@ -544,7 +550,7 @@ mod tests {
         let mut probes = ProbeFutures::new();
         let selector = NonEmptyRouteSelector::new(
             vec![chain(1), chain(2)],
-            None::<Arc<dyn ProbeRtt + Send + Sync>>,
+            ProbeMode::Disabled,
             None,
             Some(1.5),
             CancellationToken::new(),
@@ -570,7 +576,7 @@ mod tests {
         let mut probes = ProbeFutures::new();
         let selector = NonEmptyRouteSelector::new(
             vec![chain(1), chain(2)],
-            None::<Arc<dyn ProbeRtt + Send + Sync>>,
+            ProbeMode::Disabled,
             None,
             None,
             CancellationToken::new(),
@@ -596,7 +602,7 @@ mod tests {
         let mut probes = ProbeFutures::new();
         let selector = NonEmptyRouteSelector::new(
             vec![chain(1), chain(2)],
-            None::<Arc<dyn ProbeRtt + Send + Sync>>,
+            ProbeMode::Disabled,
             None,
             Some(1.5),
             CancellationToken::new(),
@@ -621,7 +627,7 @@ mod tests {
         let mut probes = ProbeFutures::new();
         let selector = NonEmptyRouteSelector::new(
             vec![chain(1), chain(2)],
-            None::<Arc<dyn ProbeRtt + Send + Sync>>,
+            ProbeMode::Disabled,
             None,
             Some(1.5),
             CancellationToken::new(),

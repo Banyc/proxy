@@ -79,12 +79,24 @@ pub trait ReverseTunnelResponderServerImpl: Send {
     ) -> AnyResult;
 }
 
+/// Typed key for one reverse-tunnel responder transport's loader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ResponderLoaderKind(&'static str);
+impl ResponderLoaderKind {
+    pub const fn new(kind: &'static str) -> Self {
+        Self(kind)
+    }
+    pub const fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
 /// Config and runtime behavior for one reverse-tunnel responder transport.
 #[async_trait]
 pub trait ReverseTunnelResponderTransport: Debug + Send + Sync + 'static {
     fn virtual_protocol(&self) -> &'static str;
     fn physical_protocol(&self) -> &'static str;
-    fn loader_kind(&self) -> &'static str;
+    fn loader_kind(&self) -> ResponderLoaderKind;
     fn listen_addr(&self) -> &RouteAddr;
     fn header_key(&self) -> &ConfigBuilder;
     fn responder_identity(&self) -> Arc<str>;
@@ -98,7 +110,7 @@ pub trait ReverseTunnelResponderTransport: Debug + Send + Sync + 'static {
 pub trait ReverseTunnelTransportSpec: Send + Sync {
     fn physical_protocol(&self) -> &'static str;
     fn block_name(&self) -> &'static str;
-    fn responder_loader_kind(&self) -> &'static str;
+    fn responder_loader_kind(&self) -> ResponderLoaderKind;
     fn parse_initiator(
         &self,
         block: serde_json::Value,

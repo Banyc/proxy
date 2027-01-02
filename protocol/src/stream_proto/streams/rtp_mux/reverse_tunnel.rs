@@ -25,7 +25,8 @@ use crate::reverse_tunnel::{
 
 use super::{RTP_MUX_BLOCK_NAME, RTP_MUX_PROTOCOL, RtpMuxPorts, parse_rtpmux_host};
 
-pub const RTP_RESPONDER_LOADER_KIND: &str = "rtp_responder";
+pub const RTP_RESPONDER_LOADER_KIND: crate::reverse_tunnel::transport::ResponderLoaderKind =
+    crate::reverse_tunnel::transport::ResponderLoaderKind::new("rtp_responder");
 
 fn initiator_cc_hub() -> Arc<rtp::cc::CcSignalHub> {
     super::process_cc_hub()
@@ -71,7 +72,7 @@ impl ReverseTunnelTransportSpec for ReverseTunnelRtpMuxSpec {
     fn block_name(&self) -> &'static str {
         RTP_MUX_BLOCK_NAME
     }
-    fn responder_loader_kind(&self) -> &'static str {
+    fn responder_loader_kind(&self) -> crate::reverse_tunnel::transport::ResponderLoaderKind {
         RTP_RESPONDER_LOADER_KIND
     }
     fn parse_initiator(
@@ -278,7 +279,7 @@ impl ReverseTunnelResponderTransport for RtpMuxReverseTunnelResponderTransport {
     fn physical_protocol(&self) -> &'static str {
         RTP_MUX_PROTOCOL
     }
-    fn loader_kind(&self) -> &'static str {
+    fn loader_kind(&self) -> crate::reverse_tunnel::transport::ResponderLoaderKind {
         RTP_RESPONDER_LOADER_KIND
     }
     fn listen_addr(&self) -> &RouteAddr {
@@ -402,11 +403,10 @@ impl ReverseTunnelResponderServerImpl for RtpMuxReverseTunnelResponderServer {
                 result = &mut serving => return result.map_err(Into::into),
                 replacement = replacement_rx.recv() => {
                     match replacement {
-                        Ok(Some(new_handler)) => {
+                        Ok(new_handler) => {
                             *handler.write().unwrap() = new_handler;
                         }
-                        Ok(None) => {}
-                        Err(()) => {
+                        Err(_) => {
                             shutdown.send_replace(true);
                             return serving.await.map_err(Into::into);
                         }

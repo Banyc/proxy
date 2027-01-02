@@ -114,11 +114,10 @@ where
                 result = &mut serving => return result.map_err(Into::into),
                 replacement = set_conn_handler_rx.recv() => {
                     match replacement {
-                        Ok(Some(new_handler)) => {
+                        Ok(new_handler) => {
                             reloadable.replace(new_handler);
                         }
-                        Ok(None) => {}
-                        Err(()) => {
+                        Err(_) => {
                             // The server was removed: signal shutdown and keep
                             // polling the serving future until every nested
                             // rtp_mux scope has been reaped.

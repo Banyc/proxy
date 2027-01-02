@@ -139,13 +139,12 @@ where
             }
             replacement = replacement_rx.recv() => {
                 match replacement {
-                    Ok(Some(new_handler)) => {
+                    Ok(new_handler) => {
                         handler = new_handler;
                         backoff.reset();
                         continue;
                     }
-                    Ok(None) => continue,
-                    Err(()) => return Ok(()),
+                    Err(_) => return Ok(()),
                 }
             }
         }
@@ -155,12 +154,11 @@ where
             }
             replacement = replacement_rx.recv() => {
                 match replacement {
-                    Ok(Some(new_handler)) => {
+                    Ok(new_handler) => {
                         handler = new_handler;
                         backoff.reset();
                     }
-                    Ok(None) => {}
-                    Err(()) => return Ok(()),
+                    Err(_) => return Ok(()),
                 }
             }
         }

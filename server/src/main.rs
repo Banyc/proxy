@@ -90,16 +90,14 @@ async fn main() -> AnyResult {
         });
 
         serve_context = ServeContext {
-            stream_session_table: Some(session_tables.stream),
-            udp_session_table: Some(session_tables.udp),
+            monitor: server::monitor::MonitorState::Enabled(session_tables),
             config_changed,
             system_resume,
             retention,
         };
     } else {
         serve_context = ServeContext {
-            stream_session_table: None,
-            udp_session_table: None,
+            monitor: server::monitor::MonitorState::Disabled,
             config_changed,
             system_resume,
             retention,

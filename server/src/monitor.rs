@@ -13,6 +13,14 @@ pub struct SessionTables {
     pub udp: UdpSessionTable,
 }
 
+/// The process monitor/session-table state: disabled entirely, or both session
+/// tables installed together. Half-configured state is unrepresentable.
+#[derive(Debug, Clone)]
+pub enum MonitorState {
+    Disabled,
+    Enabled(SessionTables),
+}
+
 pub fn monitor_router() -> (SessionTables, Router) {
     let metrics_handle = PrometheusBuilder::new().install_recorder().unwrap();
     let session_tables = SessionTables {
@@ -88,7 +96,6 @@ mod tests {
     /// The default stream query targets the stream table's flattened
     /// `destination.addr.*` columns, and the default udp query the udp
     /// table's `destination.*` columns; swapping them silently queries the
-    /// wrong table.
     #[test]
     fn the_default_queries_target_their_own_session_table() {
         let params: SessionsParams = toml::from_str("").unwrap();
@@ -118,7 +125,6 @@ mod tests {
     /// The rest of the defaults is a rendering contract too: without a
     /// query the session view is read for the sessions' start order and
     /// their durations, so those must not silently drop out of either
-    /// default.
     #[test]
     fn the_default_queries_select_the_ordering_and_duration_columns() {
         let params: SessionsParams = toml::from_str("").unwrap();

@@ -416,7 +416,7 @@ async fn socks5_tcp_routes_through_a_configured_proxy_chain() {
             weight: 1,
             chain: Arc::from(vec![hop]),
         }],
-        Some(tracer),
+        common::route::ProbeMode::Probed(tracer),
         None,
         None,
         tokio_util::sync::CancellationToken::new(),
@@ -523,12 +523,18 @@ async fn spawn_udp_greet(
     addr.into()
 }
 
+fn test_upstream(
+    destination: common::addr::InternetAddr,
+) -> common::proxy_runtime::conn::udp::UpstreamAddr {
+    common::proxy_runtime::conn::udp::UpstreamAddr(protocol::udp_proto::route_addr(destination))
+}
+
 async fn spawn_socks5_udp(tasks: &mut Tasks) -> std::net::SocketAddr {
     let handler = Socks5ServerUdpAccessConnHandler::new(
         RouteSelector::Empty,
         f64::INFINITY,
         udp_context(tasks),
-        protocol::udp_proto::access_server::access_upstream,
+        test_upstream,
     );
     let server = handler.build("127.0.0.1:0").await.unwrap();
     let addr = server.listener().local_addr().unwrap();

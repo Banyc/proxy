@@ -6,7 +6,7 @@ use access_server::{AccessServerConfig, AccessServerLoader, AccessServerLoaderSn
 use ae::anti_replay::{ReplayValidator, TimeValidator};
 use common::{
     anti_replay::{VALIDATOR_CAPACITY, VALIDATOR_TIME_FRAME, VALIDATOR_UDP_WINDOW},
-    config::{Merge, merge_map},
+    config::Merge,
     connect::{ConnectorConfig, ConnectorResetSignal, connector_config_cell},
     error::AnyError,
     lifecycle::retention::RetentionActorSender,
@@ -14,7 +14,6 @@ use common::{
     proxy_runtime::{
         connect::udp::UdpConnector,
         context::{Runtime, StreamRuntime, UdpRuntime},
-        metrics::{stream::StreamSessionTable, udp::UdpSessionTable},
     },
     session::SessionSpawner,
     stream_runtime::pool::StreamConnPool,
@@ -24,9 +23,10 @@ use protocol::{
     access_server::{self},
     proxy_server::{ProxyServerConfig, ProxyServerLoader, ProxyServerLoaderSnapshot},
     reverse_tunnel::{ReverseTunnelConfig, ReverseTunnelLoader, ReverseTunnelLoaderSnapshot},
-    route::{HopConfig, StreamPoolBuilder},
+    route::HopConfig,
     stream_proto::connect::build_concrete_stream_connector_table,
 };
+use sections::{DatagramSection, StreamSection};
 use serde::Deserialize;
 use swap::Swap;
 use thiserror::Error;
@@ -34,15 +34,16 @@ use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
 
 use crate::config::ConfigChangeSignal;
+use crate::monitor::MonitorState;
 
 pub mod config;
 pub mod monitor;
 pub mod profiling;
 pub mod reload;
+pub mod sections;
 
 pub struct ServeContext {
-    pub stream_session_table: Option<StreamSessionTable>,
-    pub udp_session_table: Option<UdpSessionTable>,
+    pub monitor: MonitorState,
     pub config_changed: ConfigChangeSignal,
     pub system_resume: SystemResumeSignal,
     pub retention: RetentionActorSender,
@@ -106,6 +107,10 @@ where
         VALIDATOR_CAPACITY,
     ));
     let udp_validator = Arc::new(udp_time_validator());
+    let (stream_session_table, udp_session_table) = match &serve_context.monitor {
+        MonitorState::Disabled => (None, None),
+        MonitorState::Enabled(tables) => (Some(tables.stream.clone()), Some(tables.udp.clone())),
+    };
     let connector_reset = serve_context.connector_reset();
     let (connector_config_reader, connector_config_updater) =
         connector_config_cell(ConnectorConfig::default());
@@ -119,7 +124,7 @@ where
     let runtime = Runtime {
         session_spawner: session_spawner.clone(),
         stream: StreamRuntime {
-            session_table: serve_context.stream_session_table,
+            session_table: stream_session_table,
             pool: stream_pool,
             connector_table: stream_connector_table,
             replay_validator: Arc::clone(&stream_validator),
@@ -127,7 +132,7 @@ where
             retention: serve_context.retention.clone(),
         },
         udp: UdpRuntime {
-            session_table: serve_context.udp_session_table,
+            session_table: udp_session_table,
             time_validator: Arc::clone(&udp_validator),
             connector: udp_connector,
             session_spawner: session_spawner.clone(),
@@ -259,85 +264,68 @@ pub enum ServerServeError {
     ServerTask(#[source] AnyError),
 }
 
-#[derive(Debug, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct StreamConfig {
-    #[serde(default)]
-    pool: StreamPoolBuilder,
-    #[serde(default)]
-    #[serde(alias = "conn", alias = "proxy_server")]
-    upstream: HashMap<Arc<str>, HopConfig>,
-}
-impl Merge for StreamConfig {
-    type Error = AnyError;
+macro_rules! server_config_sections {
+    ($($field:ident : $section:ty),* $(,)?) => {
+        #[derive(Debug, Deserialize, Default)]
+        #[serde(deny_unknown_fields)]
+        pub struct ServerConfig {
+            #[serde(default)]
+            pub connector: ConnectorConfig,
+            #[serde(default)]
+            pub access_server: AccessServerConfig,
+            #[serde(default)]
+            pub proxy_server: ProxyServerConfig,
+            #[serde(default)]
+            pub reverse_tunnel: ReverseTunnelConfig,
+            $(
+                #[serde(default)]
+                pub $field: $section,
+            )*
+        }
+        impl ServerConfig {
+            pub fn section<S: crate::sections::ServerConfigSection>(&self) -> &S {
+                S::from_config(self)
+            }
+        }
+        impl Merge for ServerConfig {
+            type Error = AnyError;
 
-    fn merge(self, other: Self) -> Result<Self, Self::Error>
-    where
-        Self: Sized,
-    {
-        let pool = self.pool.merge(other.pool)?;
-        let upstream = merge_map(self.upstream, other.upstream)?;
-        Ok(Self { pool, upstream })
-    }
+            fn merge(self, other: Self) -> Result<Self, Self::Error>
+            where
+                Self: Sized,
+            {
+                let connector = self.connector.merge(other.connector)?;
+                let access_server = self.access_server.merge(other.access_server)?;
+                let proxy_server = self.proxy_server.merge(other.proxy_server)?;
+                let reverse_tunnel = self.reverse_tunnel.merge(other.reverse_tunnel)?;
+                $(
+                    let $field = self.$field.merge(other.$field)?;
+                )*
+                Ok(Self {
+                    connector,
+                    access_server,
+                    proxy_server,
+                    reverse_tunnel,
+                    $($field,)*
+                })
+            }
+        }
+        $(
+            impl crate::sections::ServerConfigSection for $section {
+                fn from_config(config: &ServerConfig) -> &Self {
+                    &config.$field
+                }
+                fn upstream(&self) -> &HashMap<Arc<str>, HopConfig> {
+                    self.upstream_map()
+                }
+            }
+        )*
+    };
 }
 
-#[derive(Debug, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct UdpConfig {
-    #[serde(default)]
-    #[serde(alias = "conn", alias = "proxy_server")]
-    upstream: HashMap<Arc<str>, HopConfig>,
-}
-impl Merge for UdpConfig {
-    type Error = AnyError;
-
-    fn merge(self, other: Self) -> Result<Self, Self::Error>
-    where
-        Self: Sized,
-    {
-        let upstream = merge_map(self.upstream, other.upstream)?;
-        Ok(Self { upstream })
-    }
-}
-
-#[derive(Debug, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct ServerConfig {
-    #[serde(default)]
-    pub connector: ConnectorConfig,
-    #[serde(default)]
-    pub access_server: AccessServerConfig,
-    #[serde(default)]
-    pub proxy_server: ProxyServerConfig,
-    #[serde(default)]
-    pub reverse_tunnel: ReverseTunnelConfig,
-    #[serde(default)]
-    pub stream: StreamConfig,
-    #[serde(default)]
-    pub udp: UdpConfig,
-}
-impl Merge for ServerConfig {
-    type Error = AnyError;
-
-    fn merge(self, other: Self) -> Result<Self, Self::Error>
-    where
-        Self: Sized,
-    {
-        let connector = self.connector.merge(other.connector)?;
-        let access_server = self.access_server.merge(other.access_server)?;
-        let proxy_server = self.proxy_server.merge(other.proxy_server)?;
-        let reverse_tunnel = self.reverse_tunnel.merge(other.reverse_tunnel)?;
-        let stream = self.stream.merge(other.stream)?;
-        let udp = self.udp.merge(other.udp)?;
-        Ok(Self {
-            access_server,
-            proxy_server,
-            reverse_tunnel,
-            stream,
-            udp,
-            connector,
-        })
-    }
+server_config_sections! {
+    stream: StreamSection,
+    udp: DatagramSection,
 }
 
 #[cfg(test)]
@@ -368,8 +356,7 @@ mod tests {
         let system_resume = SystemResumeSignal(Notify::new());
         let (_retention_actor, retention) = RetentionActor::new();
         let serve_context = ServeContext {
-            stream_session_table: None,
-            udp_session_table: None,
+            monitor: crate::monitor::MonitorState::Disabled,
             config_changed: config_changed.clone(),
             system_resume: system_resume.clone(),
             retention,
@@ -479,6 +466,26 @@ mod tests {
                 "old top-level endpoint address must be rejected: {bad}"
             );
         }
+    }
+
+    #[test]
+    fn typed_top_level_sections_expose_their_own_upstreams() {
+        use crate::sections::ServerConfigSection;
+        let config = server_config(
+            "[stream.upstream.a]\ntcp = { address = \"127.0.0.1:1\", header_key = \"aGVsbG8\" }\n\n[udp.upstream.b]\nudp = { address = \"127.0.0.1:2\", header_key = \"aGVsbG8\" }\n",
+        );
+        assert!(
+            config
+                .section::<crate::sections::StreamSection>()
+                .upstream()
+                .contains_key("a")
+        );
+        assert!(
+            config
+                .section::<crate::sections::DatagramSection>()
+                .upstream()
+                .contains_key("b")
+        );
     }
 
     #[test]

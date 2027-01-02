@@ -427,7 +427,7 @@ fn chained_route_table(tasks: &mut Tasks, hop: HopConfig) -> RouteTable {
             weight: 1,
             chain: Arc::from(vec![hop]),
         }],
-        Some(tracer),
+        common::route::ProbeMode::Probed(tracer),
         None,
         None,
         tokio_util::sync::CancellationToken::new(),

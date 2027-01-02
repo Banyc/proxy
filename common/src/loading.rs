@@ -22,8 +22,6 @@ pub struct Loader<ConnHandler> {
 /// An immutable snapshot of a [`Loader`]'s live listener handles, taken by
 /// [`Loader::snapshot`] for preparation. It can resolve and bind builders
 /// against the live listener set, but it cannot commit — replacement
-/// authority stays with the single owning [`Loader`], and the snapshot is
-/// read-only: it has no way to spawn, replace, or drop a listener.
 #[derive(Debug)]
 pub struct LoaderSnapshot<ConnHandler> {
     handles: HashMap<Arc<str>, ReplaceConnHandlerTx<ConnHandler>>,
@@ -64,23 +62,6 @@ where
     /// Apply a prepared reload: send new handlers to existing listeners,
     /// spawn new listener tasks, install new handles, and drop handles for
     /// listeners that are no longer in the config.
-    ///
-    /// Every op is attempted even when an earlier one fails. The ops of one
-    /// preparation are independent — each carries the bound server or the
-    /// replacement channel it was prepared with, and touches only its own key —
-    /// so a listener that died since preparation must not forfeit the handler
-    /// updates of the listeners that follow it in the preparation order. The
-    /// failures are collected, each listener named, so the returned error means
-    /// "these listeners lost a handler update" rather than "the reload stopped
-    /// here". The caller is responsible for surfacing the failure (the global
-    /// state may already have been swapped, but the lost update is reported
-    /// rather than swallowed).
-    ///
-    /// The retirement below still runs, so a listener the new configuration
-    /// removed stops serving even when a sibling op failed. A key the new
-    /// configuration still names keeps its handle even when its update could
-    /// not be delivered; that handle is closed, so the next preparation sees a
-    /// dead listener and re-spawns it.
     pub fn commit(
         &mut self,
         join_set: &mut tokio::task::JoinSet<AnyResult>,
@@ -95,10 +76,6 @@ where
                     tx,
                     conn_handler,
                 } => {
-                    // A closed receiver means the listener died since prepare.
-                    // The handler update cannot be delivered — fail loudly
-                    // rather than silently dropping it, and keep going: the
-                    // listeners after this one can still take theirs.
                     if tx.send(conn_handler).is_err() {
                         failures.push((key, AnyError::from("listener died before reload commit")));
                     }
@@ -109,9 +86,6 @@ where
                 }
             }
         }
-        // Retirement is not part of any failed step: a listener the new
-        // configuration removed must stop serving whether or not a sibling
-        // op failed in this commit.
         self.handles.retain(|cur_key, _| keys.contains(cur_key));
         commit_failure(failures)
     }
@@ -120,7 +94,6 @@ where
 /// The error a commit reports when one or more listeners lost their handler
 /// update. The message names every listener that did and preserves each
 /// listener's own cause, so both the count and the cause are on the line an
-/// operator reads.
 fn commit_failure(failures: Vec<(Arc<str>, AnyError)>) -> Result<(), AnyError> {
     if failures.is_empty() {
         return Ok(());
@@ -140,8 +113,6 @@ fn commit_failure(failures: Vec<(Arc<str>, AnyError)>) -> Result<(), AnyError> {
 /// The error a preparation reports when the configuration names one listener
 /// twice. The key is the listener's [`ReloadIdentity`] — for example the
 /// `listen_addr`, or for a two-port listener its host and both ports — so two
-/// entries for one identity cannot both serve, and the message names the
-/// identity that has to be dropped.
 fn duplicate_key_error(key: &str) -> AnyError {
     format!("duplicate listener configuration key `{key}`").into()
 }
@@ -153,22 +124,6 @@ where
     /// Resolve and bind every listener in `builders` against the snapshot's
     /// live handles without mutating live state.
     ///
-    /// For an existing live listener a [`PreparedOp::Replace`] is produced
-    /// carrying the freshly-built handler to send over the existing channel,
-    /// together with the listener's key so a commit that cannot deliver the
-    /// handler can name the listener it lost.
-    /// For a new listener a [`PreparedOp::Spawn`] is produced carrying the
-    /// bound `Server` and a fresh `ReplaceConnHandlerTx`; the server task is
-    /// *not* spawned yet.
-    ///
-    /// A configuration that names one key twice is rejected before anything
-    /// is bound: the key is the listener's identity, so two entries for one
-    /// key cannot both serve — the later entry would only shadow the earlier
-    /// one, leaving a socket this preparation bound and nobody accepts on.
-    ///
-    /// Dropping the returned [`PreparedOps`] without a commit simply drops
-    /// the bound servers and handlers — no live state is touched and no task
-    /// is spawned.
     pub async fn prepare<Server, Builder>(
         &self,
         builders: Vec<Builder>,
@@ -190,7 +145,6 @@ where
         for (builder, key) in builders.into_iter().zip(identities) {
             let live = self.handles.get(&key);
             if live.is_some_and(|h| h.is_closed()) {
-                // dead listener — treat as new so it is re-spawned below
             } else if let Some(handle) = live {
                 let conn_handler = builder.build_conn_handler()?;
                 ops.push(PreparedOp::Replace {
@@ -201,12 +155,10 @@ where
                 continue;
             }
             let (set_conn_handler_tx, set_conn_handler_rx) = replace_conn_handler_channel();
-            let server = builder.build_server().await.map_err(|e| {
-                // Name the listener that failed so a port collision is
-                // diagnosable: every config-driven listener binds through
-                // this prepare.
-                crate::error::bind_error(key.as_ref(), &*AnyError::from(e))
-            })?;
+            let server = builder
+                .build_server()
+                .await
+                .map_err(|e| crate::error::bind_error(key.as_ref(), &*AnyError::from(e)))?;
             ops.push(PreparedOp::Spawn {
                 key: key.clone(),
                 tx: set_conn_handler_tx,
@@ -245,8 +197,6 @@ pub enum PreparedOp<ConnHandler> {
         tx: ReplaceConnHandlerTx<ConnHandler>,
         conn_handler: ConnHandler,
     },
-    /// Spawn a new listener task. `spawn` is a boxed
-    /// `server.serve(rx)` future.
     Spawn {
         key: Arc<str>,
         tx: ReplaceConnHandlerTx<ConnHandler>,
@@ -286,18 +236,10 @@ pub trait Serve {
 /// The shared, reloadable handler cell behind a listener, replacing the
 /// hand-rolled `Arc<RwLock<Arc<H>>>` in every server.
 ///
-/// Reloads replace the handler through [`Self::replace`], and every reader —
-/// a UDP packet dispatcher, a mux accepter, a flow handler — observes the
-/// same current handler through [`Self::current`]. A [`watch`] generation
-/// counter bumps on every replacement, so a reloader can wait until a
-/// specific reload has actually been applied instead of guessing with a
-/// sleep.
 #[derive(Debug)]
 #[debug(bound(H:))]
 pub struct ReloadableHandler<H> {
     handler: Arc<RwLock<Arc<H>>>,
-    /// Bumped on every [`Self::replace`]; [`Self::generation`] subscribers
-    /// resolve once a replacement has been applied.
     generation: watch::Sender<u64>,
 }
 
@@ -330,8 +272,6 @@ impl<H> ReloadableHandler<H> {
     pub fn replace(&self, handler: Arc<H>) {
         *self.handler.write().unwrap() = handler;
         // Copy the generation out of the watch's read lock before
-        // `send_replace` takes its write lock; holding the read borrow across
-        // the write would deadlock (std RwLock is not reentrant).
         let next = self.generation.borrow().wrapping_add(1);
         self.generation.send_replace(next);
     }
@@ -345,8 +285,18 @@ impl<H> ReloadableHandler<H> {
 }
 
 #[derive(Debug)]
+enum HandlerSlot<ConnHandler> {
+    Empty,
+    Installed(Arc<ConnHandler>),
+}
+
+/// All senders were dropped: the listener should despawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HandlerChannelClosed;
+
+#[derive(Debug)]
 #[debug(bound(ConnHandler:))]
-pub struct ReplaceConnHandlerTx<ConnHandler>(watch::Sender<Option<Arc<ConnHandler>>>);
+pub struct ReplaceConnHandlerTx<ConnHandler>(watch::Sender<HandlerSlot<ConnHandler>>);
 impl<ConnHandler> Clone for ReplaceConnHandlerTx<ConnHandler> {
     fn clone(&self) -> Self {
         Self(self.0.clone())
@@ -358,15 +308,12 @@ impl<ConnHandler> ReplaceConnHandlerTx<ConnHandler> {
     /// died), so a reload commit can never *silently* lose a handler update.
     pub fn send(&self, conn_handler: ConnHandler) -> Result<(), ConnHandler> {
         let arc = Arc::new(conn_handler);
-        match self.0.send(Some(arc)) {
+        match self.0.send(HandlerSlot::Installed(arc)) {
             Ok(()) => Ok(()),
-            Err(watch::error::SendError(value)) => {
-                // `send` fails only when `is_closed()` (no receivers). The
-                // value is the `Some(Arc<ConnHandler>)` we just built; the
-                // Arc has a single strong owner (we just created it and
-                // `send` does not clone it on the failure path), so unwrap
-                // it back to the owned `ConnHandler`.
-                let arc = value.expect("we always send Some");
+            Err(watch::error::SendError(slot)) => {
+                let HandlerSlot::Installed(arc) = slot else {
+                    unreachable!("send only sends Installed")
+                };
                 Err(Arc::try_unwrap(arc).unwrap_or_else(|arc| {
                     let inner = Arc::into_inner(arc);
                     inner.expect("the Arc has a single strong owner on the send-failure path")
@@ -381,17 +328,22 @@ impl<ConnHandler> ReplaceConnHandlerTx<ConnHandler> {
 }
 #[derive(Debug)]
 #[debug(bound(ConnHandler:))]
-pub struct ReplaceConnHandlerRx<ConnHandler>(watch::Receiver<Option<Arc<ConnHandler>>>);
+pub struct ReplaceConnHandlerRx<ConnHandler>(watch::Receiver<HandlerSlot<ConnHandler>>);
 impl<ConnHandler> ReplaceConnHandlerRx<ConnHandler> {
-    /// Wait for the next handler replacement. Returns:
-    /// - `Ok(Some(handler))` — a new handler was delivered.
-    /// - `Ok(None)` — a sentinel (no replacement); ignored by callers.
-    /// - `Err(())` — all senders were dropped; the listener should despawn.
-    #[allow(clippy::result_unit_err)] // `()` is a zero-information "despawn" sentinel
-    pub async fn recv(&mut self) -> Result<Option<Arc<ConnHandler>>, ()> {
-        match self.0.changed().await {
-            Ok(()) => Ok(self.0.borrow().as_ref().cloned()),
-            Err(_) => Err(()),
+    /// Wait for the next handler replacement. Returns `Err(HandlerChannelClosed)`
+    /// when all senders have been dropped (the listener should despawn).
+    pub async fn recv(&mut self) -> Result<Arc<ConnHandler>, HandlerChannelClosed> {
+        loop {
+            if self.0.changed().await.is_err() {
+                return Err(HandlerChannelClosed);
+            }
+            let installed = match &*self.0.borrow_and_update() {
+                HandlerSlot::Installed(handler) => Some(Arc::clone(handler)),
+                HandlerSlot::Empty => None,
+            };
+            if let Some(handler) = installed {
+                return Ok(handler);
+            }
         }
     }
 }
@@ -399,7 +351,7 @@ pub fn replace_conn_handler_channel<ConnHandler>() -> (
     ReplaceConnHandlerTx<ConnHandler>,
     ReplaceConnHandlerRx<ConnHandler>,
 ) {
-    let (tx, rx) = watch::channel(None);
+    let (tx, rx) = watch::channel(HandlerSlot::Empty);
     (ReplaceConnHandlerTx(tx), ReplaceConnHandlerRx(rx))
 }
 
@@ -577,8 +529,6 @@ mod tests {
                     .unwrap(),
             )
             .unwrap();
-        // Prepare a replacement handler for the same key (listener still
-        // alive, so prepare builds a Replace op).
         let prepared = loader
             .snapshot()
             .prepare::<Lingering, LingeringBuilder>(vec![LingeringBuilder {
@@ -587,12 +537,8 @@ mod tests {
             }])
             .await
             .unwrap();
-        // Now kill the listener: it drops its receiver.
         drop(drop_tx);
-        // Let the listener task run to completion.
         join_set.join_next().await.unwrap().unwrap().unwrap();
-        // Commit must fail: the receiver is closed and the handler update
-        // would be silently lost.
         let err = loader
             .commit(&mut join_set, prepared)
             .expect_err("commit must fail when the listener died");
@@ -645,8 +591,6 @@ mod tests {
                 Ok(NoopConnHandler)
             }
         }
-        // Two live listeners: `watched` is still in the next configuration,
-        // `removed` is dropped from it.
         let (watched_stop_tx, watched_stop_rx) = tokio::sync::oneshot::channel::<()>();
         let (_removed_stop_tx, removed_stop_rx) = tokio::sync::oneshot::channel::<()>();
         let mut loader = Loader::new();
@@ -672,9 +616,6 @@ mod tests {
             .unwrap();
         assert_eq!(loader.handles.len(), 2);
 
-        // A configuration that keeps only `watched`, so this commit must
-        // retire `removed`. `watched` is still alive here, which is what
-        // makes prepare build a Replace op for it.
         let (_unused_stop_tx, unused_stop_rx) = tokio::sync::oneshot::channel::<()>();
         let prepared = loader
             .snapshot()
@@ -684,8 +625,6 @@ mod tests {
             }])
             .await
             .unwrap();
-        // Kill `watched` between prepare and commit, so its handler
-        // replacement fails and the op loop stops before retirement.
         drop(watched_stop_tx);
         join_set.join_next().await.unwrap().unwrap().unwrap();
 
@@ -697,9 +636,6 @@ mod tests {
             "unexpected error: {err}"
         );
 
-        // The listener the new configuration removed is retired even though
-        // the commit failed: its handle is dropped, so its receiver closes
-        // and its task completes.
         assert!(
             !loader.handles.contains_key("removed"),
             "the removed listener's handle must not survive a failed commit"
@@ -711,8 +647,6 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        // ...and the listener whose update failed keeps its handle, so the
-        // next preparation sees a dead listener and re-spawns it.
         assert!(
             loader.handles.contains_key("watched"),
             "the failed key must keep its handle so the next prepare re-spawns it"
@@ -744,11 +678,10 @@ mod tests {
                 tokio::select! {
                     _ = &mut self.stop => break,
                     received = rx.recv() => match received {
-                        Err(()) => break,
-                        Ok(Some(handler)) => {
+                        Err(_) => break,
+                        Ok(handler) => {
                             self.delivered.send(handler.0).await.ok();
                         }
-                        Ok(None) => {}
                     },
                 }
             }
@@ -799,8 +732,6 @@ mod tests {
         let mut loader = Loader::new();
         let mut join_set = tokio::task::JoinSet::new();
 
-        // Generation 1: three listeners, all built on token 1. A spawn carries
-        // its handler inside the bound server, so nothing is delivered yet.
         let prepared = loader
             .snapshot()
             .prepare::<Recording, RecordingBuilder>(vec![
@@ -828,11 +759,6 @@ mod tests {
         loader.commit(&mut join_set, prepared).unwrap();
         assert_eq!(loader.handles.len(), 3);
 
-        // Generation 2: the same three listeners re-pointed at token 2. All
-        // three are alive, so preparation builds a replacement for each, in
-        // this order. The replacement path consumes only the handler, so the
-        // delivered senders it drops end here too — once the originals are
-        // dropped as well, nothing can reach a channel again.
         let prepared = loader
             .snapshot()
             .prepare::<Recording, RecordingBuilder>(vec![
@@ -861,9 +787,6 @@ mod tests {
         drop(beta_delivered);
         drop(gamma_delivered);
 
-        // Kill the first two between preparation and commit — they drop their
-        // handler receivers, the state a listener that died on its own leaves
-        // behind — and reap them, leaving `gamma` serving.
         drop(alpha_stop);
         drop(beta_stop);
         join_set.join_next().await.unwrap().unwrap().unwrap();
@@ -872,8 +795,6 @@ mod tests {
         let err = loader
             .commit(&mut join_set, prepared)
             .expect_err("a handler update that cannot be delivered must be reported");
-        // Both failures are on the error, in preparation order, and the
-        // listener that did take its handler is absent from it.
         assert!(
             err.to_string().contains(
                 "lost handler updates for 2 listener(s): alpha: listener died before reload \
@@ -886,10 +807,6 @@ mod tests {
             "a listener that took its handler must not be reported as having lost it; got: {err}"
         );
 
-        // The op that followed the failed ones is applied: `gamma` serves the
-        // handler generation 2 built for it, and its token is what says so — a
-        // stale handler would deliver token 1, and each listener has a channel
-        // of its own, so none can answer for another.
         assert_eq!(
             tokio::time::timeout(std::time::Duration::from_secs(5), gamma_tokens.recv())
                 .await
@@ -898,9 +815,6 @@ mod tests {
             "the listener after the ones that died must adopt the new handler"
         );
 
-        // Nothing reached the listeners that died: every sender for their
-        // channels is gone, so no stale handler can masquerade as a fresh one
-        // there.
         for (name, tokens) in [("alpha", &mut alpha_tokens), ("beta", &mut beta_tokens)] {
             assert_eq!(
                 tokens.try_recv(),
@@ -909,9 +823,6 @@ mod tests {
             );
         }
 
-        // Every key of the new configuration keeps its handle: the two closed
-        // ones so the next preparation re-spawns them, the live one because it
-        // is serving.
         for key in ["alpha", "beta", "gamma"] {
             assert!(
                 loader.handles.contains_key(key),
@@ -927,7 +838,6 @@ mod tests {
     /// Binds the builder's key as a real listener and answers every accepted
     /// connection with `token`, so which address serves which token is content
     /// rather than liveness. It ends when its handler channel closes — the way
-    /// a listener a preparation dropped goes away.
     struct BindingServer {
         listener: tokio::net::TcpListener,
         token: u8,
@@ -1014,7 +924,6 @@ mod tests {
     /// A configuration that names one listener twice is refused before
     /// anything is bound. The key is the listener's identity, so the second
     /// entry can only shadow the first, and the first's socket would be bound
-    /// and dropped while the log says it is listening.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_configuration_that_names_one_key_twice_is_refused_before_binding() {
         let binds = Arc::new(std::sync::Mutex::new(Vec::new()));

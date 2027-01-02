@@ -124,9 +124,24 @@ pub trait MuxUdpFlowHandler: std::fmt::Debug + Send + Sync + 'static {
     ) -> AnyResult;
 }
 
+/// A typed failure while assembling the UDP half of a mux proxy handler.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MuxUdpAssemblyError {
+    #[error("HeaderCrypto: {0}")]
+    HeaderCrypto(String),
+    #[error("PayloadCrypto: {0}")]
+    PayloadCrypto(String),
+}
+
+#[doc(hidden)]
+pub mod sealed {
+    pub trait Sealed {}
+}
+
 /// A composition-row factory that assembles the UDP half of a mux proxy
-/// handler. Implemented by the UDP protocol module and registered once.
-pub trait MuxUdpProxyAssembler: Send + Sync {
+/// handler. Implemented by the UDP protocol module and registered once; the
+/// trait is sealed so only an owning module can supply the implementation.
+pub trait MuxUdpProxyAssembler: sealed::Sealed + Send + Sync {
     fn assemble(
         &self,
         stream: StreamProxyConnHandler,
@@ -134,7 +149,7 @@ pub trait MuxUdpProxyAssembler: Send + Sync {
         payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
         udp_context: common::proxy_runtime::context::UdpRuntime,
         allow_loopback: bool,
-    ) -> Result<MuxProxyHandler, String>;
+    ) -> Result<MuxProxyHandler, MuxUdpAssemblyError>;
 }
 
 /// The combined stream + UDP proxy handler behind a mux proxy listener.

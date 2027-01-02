@@ -23,7 +23,7 @@ use super::{
     initiator::ReverseTunnelInitiatorBuilder,
     responder::{ReverseTunnelResponderHandler, responder_handler},
     transport::{
-        ReverseTunnelInitiatorTransport, ReverseTunnelResponderServerImpl,
+        ResponderLoaderKind, ReverseTunnelInitiatorTransport, ReverseTunnelResponderServerImpl,
         ReverseTunnelResponderTransport, ReverseTunnelTransportSpec,
     },
 };
@@ -198,7 +198,7 @@ impl loading::Serve for ReverseTunnelResponderServer {
 #[derive(Debug)]
 pub struct ReverseTunnelLoader {
     initiator: loading::Loader<super::ReverseTunnelInitiatorHandler>,
-    responder: HashMap<&'static str, loading::Loader<ReverseTunnelResponderHandler>>,
+    responder: HashMap<ResponderLoaderKind, loading::Loader<ReverseTunnelResponderHandler>>,
 }
 impl ReverseTunnelLoader {
     pub fn new() -> Self {
@@ -220,10 +220,10 @@ impl ReverseTunnelLoader {
             failures.push(("initiator", error));
         }
         for (kind, ops) in prepared.responder {
-            if let Some(loader) = self.responder.get_mut(kind)
+            if let Some(loader) = self.responder.get_mut(&kind)
                 && let Err(error) = loader.commit(tasks, ops)
             {
-                failures.push((kind, error));
+                failures.push((kind.as_str(), error));
             }
         }
         commit_failures(failures)
@@ -250,12 +250,12 @@ impl Default for ReverseTunnelLoader {
 /// bind builders against the live listener set, but it cannot commit —
 pub struct ReverseTunnelLoaderSnapshot {
     initiator: loading::LoaderSnapshot<super::ReverseTunnelInitiatorHandler>,
-    responder: HashMap<&'static str, loading::LoaderSnapshot<ReverseTunnelResponderHandler>>,
+    responder: HashMap<ResponderLoaderKind, loading::LoaderSnapshot<ReverseTunnelResponderHandler>>,
 }
 
 pub struct PreparedReverseTunnel {
     initiator: loading::PreparedOps<super::ReverseTunnelInitiatorHandler>,
-    responder: HashMap<&'static str, loading::PreparedOps<ReverseTunnelResponderHandler>>,
+    responder: HashMap<ResponderLoaderKind, loading::PreparedOps<ReverseTunnelResponderHandler>>,
 }
 
 pub async fn prepare(
@@ -273,7 +273,8 @@ pub async fn prepare(
         initiators.push(builder);
     }
     let mut responder_keys = HashSet::new();
-    let mut responders: HashMap<&'static str, Vec<ReverseTunnelResponderBuilder>> = HashMap::new();
+    let mut responders: HashMap<ResponderLoaderKind, Vec<ReverseTunnelResponderBuilder>> =
+        HashMap::new();
     for config in config.responder {
         let protocol = config.protocol;
         let key = protocol.responder_identity();
@@ -293,7 +294,8 @@ pub async fn prepare(
     for kind in responders.keys() {
         if !loader.responder.contains_key(kind) {
             return Err(BuildError::Config(format!(
-                "unknown reverse tunnel responder kind `{kind}`"
+                "unknown reverse tunnel responder kind `{}`",
+                kind.as_str()
             ))
             .into());
         }

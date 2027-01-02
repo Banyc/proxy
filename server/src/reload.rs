@@ -12,7 +12,10 @@ use common::{
     error::{AnyError, AnyResult},
     matcher::Matcher,
     notify::Subscription,
-    proxy_runtime::{client::stream::StreamTracer, context::Runtime},
+    proxy_runtime::{
+        client::stream::StreamTracer,
+        context::{Runtime, StreamRuntimeSection},
+    },
     stream_runtime::pool::StreamConnPool,
 };
 use protocol::{
@@ -164,11 +167,20 @@ where
         .await
         .map_err(ServerServeError::Config)?;
 
-    let stream_conn = config.stream.upstream;
-    let datagram_conn = config.udp.upstream;
+    let ServerConfig {
+        connector: connector_config,
+        access_server: access_config,
+        proxy_server: proxy_config,
+        reverse_tunnel: reverse_tunnel_config,
+        stream: stream_section,
+        udp: datagram_section,
+    } = config;
+    let (stream_pool_builder, stream_conn) = stream_section.into_parts();
+    let datagram_conn = datagram_section.into_upstream();
 
+    let stream_runtime = runtime.section::<StreamRuntimeSection>();
     let stream_tracer: Arc<dyn ProbeRtt<HopConfig> + Send + Sync> =
-        Arc::new(StreamTracer::new(runtime.stream.clone()));
+        Arc::new(StreamTracer::new(stream_runtime.clone()));
     let empty_matcher: Arc<HashMap<Arc<str>, Matcher>> = Arc::new(HashMap::new());
     let empty_conn_selector: HashMap<Arc<str>, RouteSelector> = HashMap::new();
     let stream_registries = Registries {
@@ -176,18 +188,15 @@ where
         matcher: &empty_matcher,
         conn_selector: &empty_conn_selector,
         tracer: &stream_tracer,
-        connector_table: &runtime.stream.connector_table,
+        connector_table: &stream_runtime.connector_table,
         cancellation: cancellation.clone(),
     };
-    let stream_pool = config
-        .stream
-        .pool
+    let stream_pool = stream_pool_builder
         .resolve(&stream_registries)
         .map_err(|e| ServerServeError::Load(e.into()))?;
-    let connector_config = config.connector.clone();
 
     let access_server = access_server::prepare(
-        config.access_server,
+        access_config,
         &server_loader.access_server,
         cancellation.clone(),
         runtime.clone(),
@@ -196,15 +205,12 @@ where
     )
     .await
     .map_err(ServerServeError::Load)?;
-    let proxy_server = proxy_server::prepare(
-        config.proxy_server,
-        &server_loader.proxy_server,
-        runtime.clone(),
-    )
-    .await
-    .map_err(ServerServeError::Load)?;
+    let proxy_server =
+        proxy_server::prepare(proxy_config, &server_loader.proxy_server, runtime.clone())
+            .await
+            .map_err(ServerServeError::Load)?;
     let reverse_tunnel = reverse_tunnel::prepare(
-        config.reverse_tunnel,
+        reverse_tunnel_config,
         &server_loader.reverse_tunnel,
         runtime.clone(),
     )

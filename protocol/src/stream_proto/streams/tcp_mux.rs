@@ -347,7 +347,7 @@ impl loading::Build for TcpMuxProxyServerBuilder {
             self.udp_context,
             self.inner.allow_loopback,
         )
-        .map_err(TcpMuxProxyServerBuildError::Udp)
+        .map_err(|error| TcpMuxProxyServerBuildError::Udp(error.to_string()))
     }
 }
 #[derive(Debug, Error)]

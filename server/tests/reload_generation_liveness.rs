@@ -208,8 +208,7 @@ async fn a_reload_installs_a_live_generation_and_retires_the_one_it_replaces() {
     let config_changed = ConfigChangeSignal::new();
     let (retention_actor, retention) = RetentionActor::new();
     let context = ServeContext {
-        stream_session_table: None,
-        udp_session_table: None,
+        monitor: server::monitor::MonitorState::Disabled,
         config_changed: config_changed.clone(),
         system_resume: SystemResumeSignal(Notify::new()),
         retention,
@@ -327,8 +326,7 @@ conn_selector = "default"
     let signal = reader.signal.clone();
     let (retention_actor, retention) = RetentionActor::new();
     let context = ServeContext {
-        stream_session_table: None,
-        udp_session_table: None,
+        monitor: server::monitor::MonitorState::Disabled,
         config_changed: signal,
         system_resume: SystemResumeSignal(Notify::new()),
         retention,

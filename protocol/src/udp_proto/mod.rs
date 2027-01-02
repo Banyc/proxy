@@ -165,6 +165,7 @@ pub fn build_mux_udp_handler(
 /// The UDP protocol module's implementation of the mux proxy-handler
 /// assembly seam.
 pub struct UdpMuxProxyAssembler;
+impl crate::mux_contract::sealed::Sealed for UdpMuxProxyAssembler {}
 impl crate::mux_contract::MuxUdpProxyAssembler for UdpMuxProxyAssembler {
     fn assemble(
         &self,
@@ -173,9 +174,17 @@ impl crate::mux_contract::MuxUdpProxyAssembler for UdpMuxProxyAssembler {
         payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
         udp_context: common::proxy_runtime::context::UdpRuntime,
         allow_loopback: bool,
-    ) -> Result<crate::mux_contract::MuxProxyHandler, String> {
+    ) -> Result<crate::mux_contract::MuxProxyHandler, crate::mux_contract::MuxUdpAssemblyError>
+    {
         let udp = build_mux_udp_handler(header_key, payload_key, udp_context, allow_loopback)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| match error {
+                MuxUdpBuildError::HeaderCrypto(message) => {
+                    crate::mux_contract::MuxUdpAssemblyError::HeaderCrypto(message)
+                }
+                MuxUdpBuildError::PayloadCrypto(message) => {
+                    crate::mux_contract::MuxUdpAssemblyError::PayloadCrypto(message)
+                }
+            })?;
         Ok(crate::mux_contract::MuxProxyHandler { stream, udp })
     }
 }
