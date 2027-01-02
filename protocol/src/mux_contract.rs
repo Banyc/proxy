@@ -124,6 +124,19 @@ pub trait MuxUdpFlowHandler: std::fmt::Debug + Send + Sync + 'static {
     ) -> AnyResult;
 }
 
+/// A composition-row factory that assembles the UDP half of a mux proxy
+/// handler. Implemented by the UDP protocol module and registered once.
+pub trait MuxUdpProxyAssembler: Send + Sync {
+    fn assemble(
+        &self,
+        stream: StreamProxyConnHandler,
+        header_key: tokio_chacha20::config::ConfigBuilder,
+        payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
+        udp_context: common::proxy_runtime::context::UdpRuntime,
+        allow_loopback: bool,
+    ) -> Result<MuxProxyHandler, String>;
+}
+
 /// The combined stream + UDP proxy handler behind a mux proxy listener.
 /// The two handlers share the listener's header/payload keys, and bundling
 /// them lets a reload hot-swap both at once.
@@ -524,5 +537,15 @@ mod tests {
         let mut unknown = [2u8].as_slice();
         let error = read_flow_kind(&mut unknown).await.unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn mux_contract_does_not_reference_stream_proto() {
+        let source = include_str!("mux_contract.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap_or(source);
+        assert!(
+            !production.contains(concat!("stream_", "proto")),
+            "neutral mux_contract must not reference the concrete stream protocol module"
+        );
     }
 }

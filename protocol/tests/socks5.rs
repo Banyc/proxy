@@ -528,6 +528,7 @@ async fn spawn_socks5_udp(tasks: &mut Tasks) -> std::net::SocketAddr {
         RouteSelector::Empty,
         f64::INFINITY,
         udp_context(tasks),
+        protocol::udp_proto::access_server::access_upstream,
     );
     let server = handler.build("127.0.0.1:0").await.unwrap();
     let addr = server.listener().local_addr().unwrap();

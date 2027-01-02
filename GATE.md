@@ -1245,6 +1245,25 @@ check-clock-seam passed; ax gate 0 findings. Logs under
 `perf/isp-udp-cap/battery/proxy-*-v0.0.114*.log`. Pre-existing must-run
 battery reds remain disclosed and are not claimed as passes.
 
+## Mux/SOCKS5 UDP composition seams
+
+`tcp_mux`/`rtp_mux` no longer reference `crate::udp_proto`; they call
+`protocol::mux_udp::assemble_mux_proxy_handler`, a composition row over the
+`mux_contract::MuxUdpProxyAssembler` trait implemented once by
+`udp_proto::UdpMuxProxyAssembler`. SOCKS5 UDP no longer references
+`crate::udp_proto`; its routed upstream constructor comes from
+`AccessDatagramContext::upstream_route`, implemented by the UDP datagram
+module. A mechanical test in `protocol/src/mux_contract.rs`
+(`mux_contract_does_not_reference_stream_proto`) also pins that the neutral
+mux contract contains no `stream_proto` reference in production code.
+
+Verification (v0.0.115): fmt passed; clippy exited 0; common 250 passed/1
+ignored; protocol 99 lib + integration suites passed; server 32 lib +
+integration suites passed; tests 43 passed/1 ignored; check-ignored and
+check-clock-seam passed; ax gate 0 findings. Logs under
+`perf/isp-udp-cap/battery/proxy-*-v0.0.115*.log`. Pre-existing must-run
+battery reds remain disclosed and are not claimed as passes.
+
 ## Explicit rtp_mux ports and protocol-local hop behavior
 
 `rtp_mux` no longer allocates an adjacent interactive/bulk pair by default and

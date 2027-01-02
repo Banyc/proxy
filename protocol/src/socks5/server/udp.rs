@@ -3,11 +3,12 @@ use std::{collections::HashMap, io, sync::Arc};
 use crate::route::{Registries, RouteSelector, RouteSelectorBuilder};
 use async_speed_limit::Limiter;
 use common::{
+    addr::InternetAddr,
     config::SharableConfig,
     loading,
     proxy_runtime::{
         client::{self, udp::UdpProxyClient},
-        conn::udp::FlowKey,
+        conn::udp::{FlowKey, UpstreamAddr},
         context::UdpRuntime,
         relay::udp::{CopyBidirectional, DownstreamParts, UpstreamParts},
     },
@@ -38,6 +39,7 @@ impl Socks5ServerUdpAccessServerConfig {
         conn_selector: &HashMap<Arc<str>, RouteSelector>,
         registries: &Registries<'_>,
         udp_runtime: UdpRuntime,
+        upstream_route: fn(InternetAddr) -> UpstreamAddr,
         probes: &mut ProbeFutures,
     ) -> Result<Socks5ServerUdpAccessServerBuilder, Socks5UdpBuildError> {
         let conn_selector = match self.conn_selector {
@@ -53,6 +55,7 @@ impl Socks5ServerUdpAccessServerConfig {
             conn_selector,
             speed_limit: self.speed_limit.unwrap_or(f64::INFINITY),
             udp_runtime,
+            upstream_route,
         })
     }
 }
@@ -70,6 +73,7 @@ pub struct Socks5ServerUdpAccessServerBuilder {
     conn_selector: RouteSelector,
     speed_limit: f64,
     udp_runtime: UdpRuntime,
+    upstream_route: fn(InternetAddr) -> UpstreamAddr,
 }
 impl loading::Build for Socks5ServerUdpAccessServerBuilder {
     type ConnHandler = Socks5ServerUdpAccessConnHandler;
@@ -88,6 +92,7 @@ impl loading::Build for Socks5ServerUdpAccessServerBuilder {
             self.conn_selector,
             self.speed_limit,
             self.udp_runtime,
+            self.upstream_route,
         ))
     }
 }
@@ -97,14 +102,21 @@ pub struct Socks5ServerUdpAccessConnHandler {
     conn_selector: RouteSelector,
     speed_limiter: Limiter,
     udp_runtime: UdpRuntime,
+    upstream_route: fn(InternetAddr) -> UpstreamAddr,
 }
 impl loading::HandleConn for Socks5ServerUdpAccessConnHandler {}
 impl Socks5ServerUdpAccessConnHandler {
-    pub fn new(conn_selector: RouteSelector, speed_limit: f64, udp_runtime: UdpRuntime) -> Self {
+    pub fn new(
+        conn_selector: RouteSelector,
+        speed_limit: f64,
+        udp_runtime: UdpRuntime,
+        upstream_route: fn(InternetAddr) -> UpstreamAddr,
+    ) -> Self {
         Self {
             conn_selector,
             speed_limiter: Limiter::new(speed_limit),
             udp_runtime,
+            upstream_route,
         }
     }
 
@@ -197,9 +209,7 @@ impl UdpServerHandleConn for Socks5ServerUdpAccessConnHandler {
 
         Some(UdpPacketRoute::Routed {
             flow_id: None,
-            upstream: Some(crate::udp_proto::access_server::access_upstream(
-                request_header.destination,
-            )),
+            upstream: Some((self.upstream_route)(request_header.destination)),
         })
     }
 
@@ -235,6 +245,7 @@ impl crate::access_server::AccessServerConfigKind for Socks5ServerUdpAccessServe
             context.datagram.conn_selector(),
             &registries,
             context.runtime.udp.clone(),
+            context.datagram.upstream_route(),
             probes,
         )?)
     }

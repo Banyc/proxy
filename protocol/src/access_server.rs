@@ -42,6 +42,9 @@ pub trait AccessStreamModule {
 pub trait AccessDatagramContext: Send + Sync {
     fn conn_selector(&self) -> &HashMap<Arc<str>, RouteSelector>;
     fn registries(&self) -> Registries<'_>;
+    fn upstream_route(
+        &self,
+    ) -> fn(common::addr::InternetAddr) -> common::proxy_runtime::conn::udp::UpstreamAddr;
 }
 
 /// One datagram access-section module: owns the section's config schema,

@@ -69,6 +69,9 @@ impl crate::access_server::AccessDatagramContext for UdpAccessPrepared<'_> {
             cancellation: self.cancellation.clone(),
         }
     }
+    fn upstream_route(&self) -> fn(InternetAddr) -> common::proxy_runtime::conn::udp::UpstreamAddr {
+        access_upstream
+    }
 }
 
 pub struct UdpDatagramModule;

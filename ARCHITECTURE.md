@@ -22,6 +22,8 @@ Each protocol module owns its own facts and behavior:
 | Datagram access parameter | generic `access_server` + `udp_proto` | `datagram_conn` is a neutral connection-map parameter; UDP section config/tracer/registries stay in `udp_proto` |
 | Stream connector capability | `protocol::mux_contract` | `StreamProtocolConnector::{StreamOnly, StreamAndUdpMux}` is neutral; `stream_proto::protos` and builders consume it |
 | Stream access section | `protocol::stream_access::StreamAccessModule` | `[access_server.stream]` config, tracer, selectors, route tables and registries are module-owned; generic `access_server` composes the row |
+| Mux UDP handler assembly row | `protocol::mux_udp` | `mux_contract::MuxUdpProxyAssembler` implemented once by `udp_proto`; tcp_mux/rtp_mux call the row, not udp_proto |
+| SOCKS5 UDP upstream route | `AccessDatagramContext::upstream_route` | access datagram context supplies the route constructor; socks5 UDP imports no udp_proto module |
 | Stream protocol registry | `protocol::stream_proto::protos` | registration table over module-owned protocol descriptors; each row returns explicit `StreamProtocolConnector::{StreamOnly, StreamAndUdpMux}`, never `Option<UdpMuxDialer>` |
 | Server config composition | each protocol config type | `ProxyServerConfigKind`/`AccessServerConfigKind` registration rows; configs own listen schema, validation, builder and preparation; central files only compose loaders |
 | Generic UDP datagram transport | `common::udp_runtime`, `common::proxy_runtime::*udp*` | accepted shared datagram contract (lossy, truncatable, limited-size packets, analogous to raw IP); not protocol-specific proxy behavior |

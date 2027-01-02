@@ -340,14 +340,14 @@ impl loading::Build for TcpMuxProxyServerBuilder {
             .clone()
             .build()
             .map_err(TcpMuxProxyServerBuildError::Hook)?;
-        crate::udp_proto::assemble_mux_proxy_handler(
+        crate::mux_udp::assemble_mux_proxy_handler(
             stream,
             self.inner.header_key,
             self.inner.payload_key,
             self.udp_context,
             self.inner.allow_loopback,
         )
-        .map_err(|error| TcpMuxProxyServerBuildError::Udp(error.to_string()))
+        .map_err(TcpMuxProxyServerBuildError::Udp)
     }
 }
 #[derive(Debug, Error)]

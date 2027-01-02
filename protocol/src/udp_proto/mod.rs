@@ -162,16 +162,20 @@ pub fn build_mux_udp_handler(
     Ok(Box::new(handler))
 }
 
-/// Assemble a mux proxy handler from its stream half and the UDP half this
-/// module owns. Mux protocol modules call this instead of constructing the
-/// UDP handler themselves.
-pub fn assemble_mux_proxy_handler(
-    stream: common::proxy_runtime::conn_handler::stream::StreamProxyConnHandler,
-    header_key: tokio_chacha20::config::ConfigBuilder,
-    payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
-    udp_context: common::proxy_runtime::context::UdpRuntime,
-    allow_loopback: bool,
-) -> Result<crate::mux_contract::MuxProxyHandler, MuxUdpBuildError> {
-    let udp = build_mux_udp_handler(header_key, payload_key, udp_context, allow_loopback)?;
-    Ok(crate::mux_contract::MuxProxyHandler { stream, udp })
+/// The UDP protocol module's implementation of the mux proxy-handler
+/// assembly seam.
+pub struct UdpMuxProxyAssembler;
+impl crate::mux_contract::MuxUdpProxyAssembler for UdpMuxProxyAssembler {
+    fn assemble(
+        &self,
+        stream: common::proxy_runtime::conn_handler::stream::StreamProxyConnHandler,
+        header_key: tokio_chacha20::config::ConfigBuilder,
+        payload_key: Option<tokio_chacha20::config::ConfigBuilder>,
+        udp_context: common::proxy_runtime::context::UdpRuntime,
+        allow_loopback: bool,
+    ) -> Result<crate::mux_contract::MuxProxyHandler, String> {
+        let udp = build_mux_udp_handler(header_key, payload_key, udp_context, allow_loopback)
+            .map_err(|error| error.to_string())?;
+        Ok(crate::mux_contract::MuxProxyHandler { stream, udp })
+    }
 }
