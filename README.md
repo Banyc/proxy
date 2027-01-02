@@ -47,6 +47,7 @@ Config fields are owned by the protocol that consumes them; no protocol accepts 
 - **Shared mux contract is neutral.** `protocol::mux_contract` (not `stream_proto::streams::mux`) owns the shared mux framing, `SocketAddrPair`, handler traits, and connector/server plumbing; generic `reverse_tunnel` and the TCP reverse-tunnel adapter import it, not a concrete stream protocol module.
 - **Reverse-tunnel TCP adapter is separate from shared transport.** `protocol/src/reverse_tunnel/tcp.rs` owns the reverse-tunnel TCP transport spec, initiator/responder adapters and session handling; `protocol::transport::tcp` owns only the shared raw-TCP listener, stream wrapper, constant and route constructor used by HTTP tunnel/SOCKS5.
 - **Generic access-server datagram parameter is neutral.** `access_server::prepare` and server reload name the datagram connection map `datagram_conn`; the datagram section config, tracer, selector and registries stay in `udp_proto`.
+- **Stream connector capability and access stream section are module-owned.** `StreamProtocolConnector` lives in the neutral `protocol::mux_contract` (not `stream_proto`); the `[access_server.stream]` section config, stream tracer/selector/route-table/registry preparation live in `protocol::stream_access::StreamAccessModule`. Generic `access_server` composes both stream and datagram sections as rows and hardcodes neither `AccessServerStream` nor UDP fields.
 
 ## Lifetime and ownership scopes
 

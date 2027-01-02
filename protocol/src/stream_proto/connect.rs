@@ -9,7 +9,8 @@ use common::{
     },
 };
 
-use super::protos::{STREAM_PROTOS, StreamProtocolConnector};
+use super::protos::STREAM_PROTOS;
+use crate::mux_contract::StreamProtocolConnector;
 
 /// Build the concrete [`StreamConnectorTable`] and spawn every connector
 /// driver into the supplied `drivers` `JoinSet`.

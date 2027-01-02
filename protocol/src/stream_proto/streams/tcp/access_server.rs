@@ -202,10 +202,11 @@ impl crate::access_server::AccessServerConfigKind for TcpAccessServerConfig {
         context: &crate::access_server::AccessPrepareContext<'_>,
         probes: &mut ProbeFutures,
     ) -> Result<Self::Builder, common::error::AnyError> {
+        let registries = context.stream.registries();
         Ok(TcpAccessServerConfig::into_builder(
             self,
-            context.stream_conn_selector,
-            &context.stream_registries,
+            context.stream.conn_selector(),
+            &registries,
             context.runtime.stream.clone(),
             probes,
         )?)

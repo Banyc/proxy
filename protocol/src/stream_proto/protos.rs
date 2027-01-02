@@ -1,17 +1,8 @@
-use std::sync::Arc;
-
+pub use crate::mux_contract::StreamProtocolConnector;
 use common::{
     connect::{ConnectorConfigReader, ConnectorResetSignal},
     error::AnyResult,
-    proxy_runtime::connect::{stream::StreamConnect, udp::UdpMuxDialer},
 };
-pub enum StreamProtocolConnector {
-    StreamOnly(Arc<dyn StreamConnect>),
-    StreamAndUdpMux {
-        stream: Arc<dyn StreamConnect>,
-        dialer: Arc<dyn UdpMuxDialer>,
-    },
-}
 
 pub type StreamConnectorBuilder = fn(
     ConnectorConfigReader,

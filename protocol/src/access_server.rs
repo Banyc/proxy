@@ -1,46 +1,40 @@
 use std::{collections::HashMap, fmt::Debug, sync::Arc};
 
 use crate::loading_commit::commit_failures;
-use crate::route::{
-    HopConfig, Registries, RouteSelector, RouteSelectorBuilder, RouteTable, RouteTableBuilder,
-};
+use crate::route::{HopConfig, Registries, RouteSelector, RouteSelectorBuilder, RouteTable};
 use common::{
     config::{Merge, merge_map},
     error::{AnyError, AnyResult},
     loading,
     matcher::Matcher,
-    proxy_runtime::{
-        client::stream::StreamTracer, connect::stream::StreamConnectorTable, context::Runtime,
-    },
-    route::{ProbeFutures, ProbeRtt},
+    proxy_runtime::{connect::stream::StreamConnectorTable, context::Runtime},
+    route::ProbeFutures,
 };
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-pub struct AccessServerStream {
-    #[serde(default)]
-    #[serde(alias = "proxy_table")]
-    pub route_table: HashMap<Arc<str>, RouteTableBuilder>,
-    #[serde(default)]
-    #[serde(alias = "proxy_group")]
-    pub conn_selector: HashMap<Arc<str>, RouteSelectorBuilder>,
+/// The resolved route inputs for one stream access-selector section,
+/// prepared by the module that owns that section.
+pub trait AccessStreamContext: Send + Sync {
+    fn conn_selector(&self) -> &HashMap<Arc<str>, RouteSelector>;
+    fn route_tables(&self) -> &HashMap<Arc<str>, RouteTable>;
+    fn registries(&self) -> Registries<'_>;
 }
-impl Merge for AccessServerStream {
-    type Error = AnyError;
 
-    fn merge(self, other: Self) -> Result<Self, Self::Error>
-    where
-        Self: Sized,
-    {
-        let route_table = merge_map(self.route_table, other.route_table)?;
-        let conn_selector = merge_map(self.conn_selector, other.conn_selector)?;
-        Ok(Self {
-            route_table,
-            conn_selector,
-        })
-    }
+/// One stream access-section module: owns the section's config schema,
+/// tracer, selector/table preparation, and resolved registries.
+pub trait AccessStreamModule {
+    type Config: Merge<Error = AnyError> + Default + Send + Sync + 'static;
+
+    fn prepare<'a>(
+        config: Self::Config,
+        conn: &'a HashMap<Arc<str>, HopConfig>,
+        matcher: Arc<HashMap<Arc<str>, Matcher>>,
+        connector_table: &'a Arc<StreamConnectorTable>,
+        cancellation: CancellationToken,
+        runtime: &Runtime,
+        probes: &mut ProbeFutures,
+    ) -> Result<Box<dyn AccessStreamContext + 'a>, AnyError>;
 }
 
 /// The resolved route inputs for one datagram access-selector section,
@@ -69,9 +63,7 @@ pub trait AccessDatagramModule {
 /// The resolved route inputs for preparing one access-server protocol kind.
 /// The protocol config type owns its conversion into its builder.
 pub struct AccessPrepareContext<'a> {
-    pub stream_conn_selector: &'a HashMap<Arc<str>, RouteSelector>,
-    pub stream_route_tables: &'a HashMap<Arc<str>, RouteTable>,
-    pub stream_registries: Registries<'a>,
+    pub stream: &'a dyn AccessStreamContext,
     pub datagram: &'a dyn AccessDatagramContext,
     pub runtime: &'a Runtime,
 }
@@ -112,6 +104,8 @@ where
 macro_rules! access_server_kinds {
     (
         $($field:ident : $config:ty),* $(,)? ;
+        stream_module: $stream_module:path,
+        stream_config: $stream_config:ty,
         datagram_module: $datagram_module:path,
         datagram_config: $datagram_config:ty $(,)?
     ) => {
@@ -122,8 +116,8 @@ macro_rules! access_server_kinds {
                 #[serde(default)]
                 pub $field: Vec<$config>,
             )*
-            #[serde(default)]
-            stream: AccessServerStream,
+            #[serde(default, rename = "stream")]
+            stream: $stream_config,
             #[serde(default, rename = "udp")]
             datagram: $datagram_config,
             #[serde(default)]
@@ -206,26 +200,14 @@ macro_rules! access_server_kinds {
             datagram_conn: &HashMap<Arc<str>, HopConfig>,
         ) -> Result<PreparedAccessServer, AnyError> {
             let matcher = Arc::new(config.matcher);
-            let stream_tracer: Arc<dyn ProbeRtt<HopConfig> + Send + Sync> =
-                Arc::new(StreamTracer::new(context.stream.clone()));
-            let mut stream_registries = Registries {
-                conn: stream_conn,
-                matcher: &matcher,
-                conn_selector: &HashMap::new(),
-                tracer: &stream_tracer,
-                connector_table: &context.stream.connector_table,
-                cancellation: cancellation.clone(),
-            };
             let mut probe_futures = ProbeFutures::new();
-            let stream_conn_selector = resolve_conn_selector(
-                &stream_registries,
-                config.stream.conn_selector,
-                &mut probe_futures,
-            )?;
-            stream_registries.conn_selector = &stream_conn_selector;
-            let stream_route_tables = stream_route_tables(
-                &stream_registries,
-                config.stream.route_table,
+            let stream = <$stream_module as AccessStreamModule>::prepare(
+                config.stream,
+                stream_conn,
+                Arc::clone(&matcher),
+                &context.stream.connector_table,
+                cancellation.clone(),
+                &context,
                 &mut probe_futures,
             )?;
             let datagram = <$datagram_module as AccessDatagramModule>::prepare(
@@ -238,9 +220,7 @@ macro_rules! access_server_kinds {
                 &mut probe_futures,
             )?;
             let prepare_context = AccessPrepareContext {
-                stream_conn_selector: &stream_conn_selector,
-                stream_route_tables: &stream_route_tables,
-                stream_registries,
+                stream: stream.as_ref(),
                 datagram: datagram.as_ref(),
                 runtime: &context,
             };
@@ -266,6 +246,8 @@ access_server_kinds! {
     http_server: crate::stream_proto::streams::http_tunnel::HttpAccessServerConfig,
     socks5_tcp_server: crate::socks5::server::tcp::Socks5ServerTcpAccessServerConfig,
     socks5_udp_server: crate::socks5::server::udp::Socks5ServerUdpAccessServerConfig;
+    stream_module: crate::stream_access::StreamAccessModule,
+    stream_config: crate::stream_access::StreamAccessSection,
     datagram_module: crate::udp_proto::access_server::UdpDatagramModule,
     datagram_config: crate::udp_proto::access_server::UdpAccessSection,
 }
@@ -293,20 +275,6 @@ pub(crate) fn resolve_conn_selector(
         })
         .collect()
 }
-fn stream_route_tables(
-    registries: &Registries<'_>,
-    config: HashMap<Arc<str>, RouteTableBuilder>,
-    probes: &mut ProbeFutures,
-) -> Result<HashMap<Arc<str>, RouteTable>, AnyError> {
-    config
-        .into_iter()
-        .map(|(k, v)| -> Result<(Arc<str>, RouteTable), AnyError> {
-            let table = v.resolve(registries, probes)?;
-            Ok((k, table))
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,6 +286,23 @@ mod tests {
             assert!(err.to_string().contains(reserved), "{err}");
         }
         forbid_reserved_selector_name(Arc::from("my-chain")).unwrap();
+    }
+
+    #[test]
+    fn stream_access_section_keeps_its_config_key() {
+        let config: AccessServerConfig = serde_json::from_str(
+            r#"{"stream": {"conn_selector": {"default": {"chains": []}}, "route_table": {"default": [{"matcher": {}, "action": "block"}]}}}"#,
+        )
+        .unwrap();
+        let value = serde_json::to_value(&config).unwrap();
+        assert!(
+            value.get("stream").is_some(),
+            "stream section key must stay `stream`"
+        );
+        assert!(
+            serde_json::from_str::<AccessServerConfig>(r#"{"stream": {"bogus": {}}}"#).is_err(),
+            "unknown keys in the stream section must still be rejected"
+        );
     }
 
     #[test]

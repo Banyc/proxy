@@ -1219,6 +1219,32 @@ check-clock-seam passed; ax gate 0 findings. Logs under
 `perf/isp-udp-cap/battery/proxy-*-v0.0.113*.log`. Pre-existing must-run
 battery reds remain disclosed and are not claimed as passes.
 
+## Neutral stream connector capability and stream access row
+
+`StreamProtocolConnector` moved from `stream_proto::protos` into the neutral
+`protocol::mux_contract`; `mux_contract.rs` has no `stream_proto` reference.
+`stream_proto::protos`, `connect.rs`, `spawn_mux_connector`, and every
+`STREAM_SPEC` builder use the neutral enum. The `[access_server.stream]`
+section config (`StreamAccessSection`), stream tracer, selector/table
+preparation, and stream registries live in
+`protocol::stream_access::StreamAccessModule`; generic `access_server`
+composes the stream and datagram sections through rows, with no
+`AccessServerStream`, `stream_conn_selector`, `stream_route_tables`, or
+`stream_registries` fields in `access_server.rs`. The `[access_server.stream]`
+schema, merge and reload behavior are unchanged.
+
+Default-tier tests pinning this include the moved mux contract tests,
+`access_server::tests::stream_access_section_keeps_its_config_key`, and
+`server::tests::the_access_server_udp_section_keeps_its_schema_key`.
+No tri-mandate bound is touched.
+
+Verification (v0.0.114): fmt passed; clippy exited 0; common 250 passed/1
+ignored; protocol 98 lib + integration suites passed; server 32 lib +
+integration suites passed; tests 43 passed/1 ignored; check-ignored and
+check-clock-seam passed; ax gate 0 findings. Logs under
+`perf/isp-udp-cap/battery/proxy-*-v0.0.114*.log`. Pre-existing must-run
+battery reds remain disclosed and are not claimed as passes.
+
 ## Explicit rtp_mux ports and protocol-local hop behavior
 
 `rtp_mux` no longer allocates an adjacent interactive/bulk pair by default and

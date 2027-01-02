@@ -482,8 +482,8 @@ pub fn build_connector(
     config: common::connect::ConnectorBindReader,
     _reset: common::connect::ConnectorResetSignal,
     _drivers: &mut tokio::task::JoinSet<common::error::AnyResult>,
-) -> crate::stream_proto::protos::StreamProtocolConnector {
-    crate::stream_proto::protos::StreamProtocolConnector::StreamOnly(Arc::new(RtpConnector::new(
+) -> crate::mux_contract::StreamProtocolConnector {
+    crate::mux_contract::StreamProtocolConnector::StreamOnly(Arc::new(RtpConnector::new(
         config, false,
     )))
 }

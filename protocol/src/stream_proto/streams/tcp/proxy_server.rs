@@ -308,10 +308,8 @@ pub fn build_connector(
     config: ConnectorBindReader,
     _reset: common::connect::ConnectorResetSignal,
     _drivers: &mut tokio::task::JoinSet<common::error::AnyResult>,
-) -> crate::stream_proto::protos::StreamProtocolConnector {
-    crate::stream_proto::protos::StreamProtocolConnector::StreamOnly(Arc::new(TcpConnector::new(
-        config,
-    )))
+) -> crate::mux_contract::StreamProtocolConnector {
+    crate::mux_contract::StreamProtocolConnector::StreamOnly(Arc::new(TcpConnector::new(config)))
 }
 
 pub const STREAM_SPEC: crate::stream_proto::protos::StreamProtocolSpec =

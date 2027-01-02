@@ -480,7 +480,7 @@ pub fn build_connector(
     config: common::connect::ConnectorBindReader,
     reset: common::connect::ConnectorResetSignal,
     drivers: &mut tokio::task::JoinSet<common::error::AnyResult>,
-) -> crate::stream_proto::protos::StreamProtocolConnector {
+) -> crate::mux_contract::StreamProtocolConnector {
     let (connector, driver) = TcpMuxConnector::new(config, reset);
     crate::mux_contract::spawn_mux_connector(connector, driver, drivers)
 }

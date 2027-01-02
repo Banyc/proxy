@@ -546,10 +546,11 @@ impl crate::access_server::AccessServerConfigKind for Socks5ServerTcpAccessServe
         context: &crate::access_server::AccessPrepareContext<'_>,
         probes: &mut ProbeFutures,
     ) -> Result<Self::Builder, common::error::AnyError> {
+        let registries = context.stream.registries();
         Ok(Socks5ServerTcpAccessServerConfig::into_builder(
             self,
-            context.stream_route_tables,
-            &context.stream_registries,
+            context.stream.route_tables(),
+            &registries,
             context.runtime.stream.clone(),
             probes,
         )?)

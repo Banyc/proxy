@@ -456,13 +456,24 @@ impl<R, W> HasIoAddr for AddressedMuxStream<R, W> {
     }
 }
 
+/// A stream-protocol connector row's declared capability: a stream connector
+/// alone, or a mux stream connector that also dials UDP flows over the same
+/// mux transport.
+pub enum StreamProtocolConnector {
+    StreamOnly(std::sync::Arc<dyn common::proxy_runtime::connect::stream::StreamConnect>),
+    StreamAndUdpMux {
+        stream: std::sync::Arc<dyn common::proxy_runtime::connect::stream::StreamConnect>,
+        dialer: std::sync::Arc<dyn common::proxy_runtime::connect::udp::UdpMuxDialer>,
+    },
+}
+
 /// Wrap a mux connector (handle + driver) as the stream connector and UDP
 /// dialer pair, spawning the driver into the actively-reaped `drivers` set.
 pub fn spawn_mux_connector<C>(
     connector: C,
     driver: MuxConnectorDriver,
     drivers: &mut tokio::task::JoinSet<common::error::AnyResult>,
-) -> crate::stream_proto::protos::StreamProtocolConnector
+) -> StreamProtocolConnector
 where
     C: common::proxy_runtime::connect::stream::StreamConnect
         + common::proxy_runtime::connect::udp::UdpMuxDialer
@@ -476,7 +487,7 @@ where
         let error = driver.await;
         Err(Box::new(error) as common::error::AnyError)
     });
-    crate::stream_proto::protos::StreamProtocolConnector::StreamAndUdpMux {
+    StreamProtocolConnector::StreamAndUdpMux {
         stream: Arc::clone(&connector) as Arc<dyn StreamConnect>,
         dialer: connector as Arc<dyn UdpMuxDialer>,
     }
