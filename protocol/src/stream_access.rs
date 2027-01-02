@@ -70,7 +70,7 @@ impl AccessStreamContext for StreamAccessPrepared<'_> {
 }
 
 pub struct StreamAccessModule;
-impl crate::access_server::sealed::Sealed for StreamAccessModule {}
+impl crate::sealed::Sealed for StreamAccessModule {}
 impl AccessStreamModule for StreamAccessModule {
     type Config = StreamAccessSection;
 

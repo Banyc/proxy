@@ -75,7 +75,7 @@ impl crate::access_server::AccessDatagramContext for UdpAccessPrepared<'_> {
 }
 
 pub struct UdpDatagramModule;
-impl crate::access_server::sealed::Sealed for UdpDatagramModule {}
+impl crate::sealed::Sealed for UdpDatagramModule {}
 impl crate::access_server::AccessDatagramModule for UdpDatagramModule {
     type Config = UdpAccessSection;
 

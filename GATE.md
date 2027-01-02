@@ -1213,7 +1213,7 @@ Default-tier tests pinning this include the moved mux contract tests,
 the reverse-tunnel TCP/RTP adapter tests. No tri-mandate bound is touched.
 
 Verification (v0.0.113): fmt passed; clippy exited 0; common 250 passed/1
-ignored; protocol 97 lib + integration suites passed; server 33 lib +
+ignored; protocol 97 lib + integration suites passed; server 32 lib +
 integration suites passed; tests 43 passed/1 ignored; check-ignored and
 check-clock-seam passed; ax gate 0 findings. Logs under
 `perf/isp-udp-cap/battery/proxy-*-v0.0.113*.log`. Pre-existing must-run
@@ -1239,7 +1239,7 @@ Default-tier tests pinning this include the moved mux contract tests,
 No tri-mandate bound is touched.
 
 Verification (v0.0.114): fmt passed; clippy exited 0; common 250 passed/1
-ignored; protocol 98 lib + integration suites passed; server 33 lib +
+ignored; protocol 98 lib + integration suites passed; server 32 lib +
 integration suites passed; tests 43 passed/1 ignored; check-ignored and
 check-clock-seam passed; ax gate 0 findings. Logs under
 `perf/isp-udp-cap/battery/proxy-*-v0.0.114*.log`. Pre-existing must-run
@@ -1258,7 +1258,7 @@ module. A mechanical test in `protocol/src/mux_contract.rs`
 mux contract contains no `stream_proto` reference in production code.
 
 Verification (v0.0.115): fmt passed; clippy exited 0; common 250 passed/1
-ignored; protocol 99 lib + integration suites passed; server 33 lib +
+ignored; protocol 99 lib + integration suites passed; server 32 lib +
 integration suites passed; tests 43 passed/1 ignored; check-ignored and
 check-clock-seam passed; ax gate 0 findings. Logs under
 `perf/isp-udp-cap/battery/proxy-*-v0.0.115*.log`. Pre-existing must-run
@@ -1277,8 +1277,10 @@ Enabled(SessionTables)}` (no half-configured pair of `Option`s).
 `RouteSelector::new` take `ProbeMode` with no `Option` tracer branch.
 `ReplaceConnHandlerTx/Rx` use a typed `HandlerSlot` and
 `HandlerChannelClosed` error (no `Ok(None)` sentinel/`Err(())`).
-`MuxUdpProxyAssembler` returns typed `MuxUdpAssemblyError` and seam traits are
-sealed; responder loader keys are typed `ResponderLoaderKind`.
+`MuxUdpProxyAssembler` returns typed `MuxUdpAssemblyError` (carried as a typed
+variant by each mux protocol's build error, not re-erased to String) and seam
+traits are sealed through the crate-private `sealed::Sealed` module; responder
+loader keys are typed `ResponderLoaderKind`.
 
 Default-tier tests pinning this include
 `server::tests::typed_top_level_sections_expose_their_own_upstreams`,
@@ -1291,6 +1293,12 @@ integration suites passed; tests 43 passed/1 ignored; check-ignored and
 check-clock-seam passed; ax gate 0 findings. Logs under
 `perf/isp-udp-cap/battery/proxy-*-v0.0.116*.log`. Pre-existing must-run
 battery reds remain disclosed and are not claimed as passes.
+
+Verification (v0.0.117 audit rework): crate-private seal and typed mux build
+error; fmt passed; clippy exited 0; common 250 passed/1 ignored; protocol 99
+lib + integration suites passed; server 33 lib + integration suites passed;
+tests 43 passed/1 ignored; check-ignored/check-clock-seam passed; ax gate 0
+findings. Logs under `battery/proxy-*-v0.0.117*.log`.
 
 ## Explicit rtp_mux ports and protocol-local hop behavior
 

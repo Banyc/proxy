@@ -1,5 +1,9 @@
 #![warn(clippy::disallowed_methods, clippy::disallowed_types)]
 
+mod sealed {
+    pub trait Sealed {}
+}
+
 pub mod access_server;
 mod loading_commit;
 pub mod mux_contract;

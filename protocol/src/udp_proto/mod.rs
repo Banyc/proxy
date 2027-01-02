@@ -165,7 +165,7 @@ pub fn build_mux_udp_handler(
 /// The UDP protocol module's implementation of the mux proxy-handler
 /// assembly seam.
 pub struct UdpMuxProxyAssembler;
-impl crate::mux_contract::sealed::Sealed for UdpMuxProxyAssembler {}
+impl crate::sealed::Sealed for UdpMuxProxyAssembler {}
 impl crate::mux_contract::MuxUdpProxyAssembler for UdpMuxProxyAssembler {
     fn assemble(
         &self,

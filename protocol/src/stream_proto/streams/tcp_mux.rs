@@ -347,7 +347,7 @@ impl loading::Build for TcpMuxProxyServerBuilder {
             self.udp_context,
             self.inner.allow_loopback,
         )
-        .map_err(|error| TcpMuxProxyServerBuildError::Udp(error.to_string()))
+        .map_err(TcpMuxProxyServerBuildError::Udp)
     }
 }
 #[derive(Debug, Error)]
@@ -355,7 +355,7 @@ pub enum TcpMuxProxyServerBuildError {
     #[error("{0}")]
     Hook(#[from] StreamProxyServerBuildError),
     #[error("{0}")]
-    Udp(String),
+    Udp(#[from] crate::mux_contract::MuxUdpAssemblyError),
     #[error("{0}")]
     Server(#[from] ListenerBindError),
 }

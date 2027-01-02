@@ -13,11 +13,6 @@ use common::{
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
-#[doc(hidden)]
-pub mod sealed {
-    pub trait Sealed {}
-}
-
 /// The resolved route inputs for one stream access-selector section,
 /// prepared by the module that owns that section.
 pub trait AccessStreamContext: Send + Sync {
@@ -28,7 +23,7 @@ pub trait AccessStreamContext: Send + Sync {
 
 /// One stream access-section module: owns the section's config schema,
 /// tracer, selector/table preparation, and resolved registries.
-pub trait AccessStreamModule: sealed::Sealed {
+pub trait AccessStreamModule: crate::sealed::Sealed {
     type Config: Merge<Error = AnyError> + Default + Send + Sync + 'static;
 
     fn prepare<'a>(
@@ -54,7 +49,7 @@ pub trait AccessDatagramContext: Send + Sync {
 
 /// One datagram access-section module: owns the section's config schema,
 /// tracer, selector preparation, and resolved registries.
-pub trait AccessDatagramModule: sealed::Sealed {
+pub trait AccessDatagramModule: crate::sealed::Sealed {
     type Config: Merge<Error = AnyError> + Default + Send + Sync + 'static;
 
     fn prepare<'a>(

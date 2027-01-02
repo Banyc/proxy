@@ -133,15 +133,10 @@ pub enum MuxUdpAssemblyError {
     PayloadCrypto(String),
 }
 
-#[doc(hidden)]
-pub mod sealed {
-    pub trait Sealed {}
-}
-
 /// A composition-row factory that assembles the UDP half of a mux proxy
 /// handler. Implemented by the UDP protocol module and registered once; the
 /// trait is sealed so only an owning module can supply the implementation.
-pub trait MuxUdpProxyAssembler: sealed::Sealed + Send + Sync {
+pub trait MuxUdpProxyAssembler: crate::sealed::Sealed + Send + Sync {
     fn assemble(
         &self,
         stream: StreamProxyConnHandler,
